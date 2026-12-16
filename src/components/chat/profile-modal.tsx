@@ -7,6 +7,7 @@ import { toast } from "sonner";
 import { FormAlert } from "@/components/auth/form-alert";
 import {
   AppearanceSettings,
+  CallNotificationSettings,
   InstallAppSettings,
   PrivacyLockSettings,
 } from "@/components/chat/settings-panels";
@@ -250,6 +251,7 @@ export function ProfileModal({
       <div className="mt-6 space-y-6 border-t border-ink/[0.07] pt-6">
         <AppearanceSettings />
         <PrivacyLockSettings userId={profile.id} onLockNow={onLockNow} />
+        <CallNotificationSettings />
         <InstallAppSettings />
       </div>
     </Modal>

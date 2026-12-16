@@ -53,6 +53,9 @@ It is built with **Next.js 16 (App Router)** and **Supabase**. It runs on free t
 - One-to-one voice calls and video calls in the browser.
 - Mute, camera on/off, camera switch, and a call timer.
 - 35-second ring timeout.
+- Background calls: when Connectly is in another tab or the screen is locked, a system notification and a soft custom chime alert you.
+- Closed-app calls: Web Push wakes your device when Connectly is closed. Tap the notification to open the call.
+- Custom ringtone: a soft D-major chime plays inside the app. It is gentle, not loud or shrill.
 
 ### Look and feel
 - Four calm themes: **Cream**, **Sage**, **Ocean**, and **Night**.
@@ -113,6 +116,7 @@ The app uses only the public Supabase URL and the publishable (anon) key in the 
     │   │   ├── signup/page.tsx
     │   │   ├── forgot-password/page.tsx
     │   │   └── reset-password/page.tsx
+    │   ├── api/push/call/route.ts               # sends Web Push call alerts to a callee
     │   ├── auth/callback/route.ts              # exchanges email-link code or token for a session
     │   └── chat/page.tsx                       # auth guard + chat workspace entry
     ├── components/
@@ -147,6 +151,8 @@ The app uses only the public Supabase URL and the publishable (anon) key in the 
         ├── theme.ts                            # theme list, apply/read, pre-paint boot script
         ├── app-lock.ts                         # PIN hash and lock helpers
         ├── pwa.ts                              # install prompt + standalone helpers
+        ├── push.ts                             # Web Push subscribe + call notifications
+        ├── ringtone.ts                         # soft synthesized call ringtone (Web Audio)
         ├── use-call.ts                         # WebRTC call hook
         └── ...
 ```
@@ -170,8 +176,7 @@ You need two free accounts: [Supabase](https://supabase.com) and [Vercel](https:
 **Option A: SQL Editor (fastest)**
 
 1. Open **SQL Editor → New query** in the Supabase dashboard.
-2. Paste the full contents of `supabase/migrations/20261215000000_connectly_init.sql`.
-3. Click **Run**. The script is safe to run more than once.
+2. Paste the full contents of `supabase/migrations/20261215000000_connectly_init.sql` and click **Run**. Then paste the full contents of `supabase/migrations/20261216000000_call_push.sql` and click **Run** again. Both scripts are safe to run more than once.
 
 **Option B: Supabase CLI**
 
@@ -191,6 +196,8 @@ The migration creates:
 - **RLS policies** for every table, with RPC-only writes for conversations, membership, messages, and attachments
 - **Storage buckets:** `avatars` (public read, 2 MB) and `chat-attachments` (private, 10 MB)
 - **Realtime publication** entries and `replica identity full` for delete/update events
+
+The second file, `20261216000000_call_push.sql`, adds the `push_subscriptions` table and three RPCs: `save_push_subscription`, `delete_push_subscription`, and `get_call_push_targets`. It is needed for call notifications when the app is closed.
 
 If your project already has a `supabase_realtime` publication, the migration adds the four tables only when they are missing.
 
@@ -239,6 +246,11 @@ NEXT_PUBLIC_SUPABASE_URL=https://your-project-ref.supabase.co
 NEXT_PUBLIC_SUPABASE_ANON_KEY=your-anon-or-publishable-key
 # Optional in production when you use a custom domain:
 # NEXT_PUBLIC_SITE_URL=https://your-domain.com
+
+# Web Push for call notifications when the app is closed
+NEXT_PUBLIC_VAPID_PUBLIC_KEY=your-vapid-public-key
+VAPID_PRIVATE_KEY=your-vapid-private-key
+VAPID_SUBJECT=mailto:you@example.com
 ```
 
 | Variable | Required | Notes |
@@ -246,6 +258,11 @@ NEXT_PUBLIC_SUPABASE_ANON_KEY=your-anon-or-publishable-key
 | `NEXT_PUBLIC_SUPABASE_URL` | Yes | Base URL only. Do **not** add `/rest/v1/` at the end. |
 | `NEXT_PUBLIC_SUPABASE_ANON_KEY` | Yes | The publishable key (`sb_publishable_...`) or the legacy anon key. Safe in the browser. |
 | `NEXT_PUBLIC_SITE_URL` | No | Used for signup confirmation and password reset links. If it is empty, the app uses the current browser origin. |
+| `NEXT_PUBLIC_VAPID_PUBLIC_KEY` | For closed-app calls | Public key for Web Push. Safe in the browser. |
+| `VAPID_PRIVATE_KEY` | For closed-app calls | Secret key for Web Push. Keep it on the server only. |
+| `VAPID_SUBJECT` | No | Contact address for push services, for example `mailto:you@example.com`. |
+
+Generate a VAPID key pair with `npx web-push generate-vapid-keys`. Without these keys, calls still ring while Connectly is open, and the settings panel shows that call notifications are not set up.
 
 Restart the dev server after you change `.env.local`.
 
@@ -293,6 +310,7 @@ npm run start
    - `NEXT_PUBLIC_SUPABASE_URL` = your Supabase base URL (no `/rest/v1/`)
    - `NEXT_PUBLIC_SUPABASE_ANON_KEY` = your publishable key
    - `NEXT_PUBLIC_SITE_URL` = `https://your-app.vercel.app`
+   - `NEXT_PUBLIC_VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY`, and `VAPID_SUBJECT` = the same values as in your `.env.local` (for closed-app call notifications)
 4. Click **Deploy**.
 5. In Supabase **Authentication → URL Configuration**:
    - **Site URL:** `https://your-app.vercel.app`
@@ -302,7 +320,8 @@ npm run start
 
 ### Checklist before you go live
 
-- [ ] Migration ran in the production Supabase project.
+- [ ] Both SQL migrations ran in the production Supabase project (`connectly_init` and `call_push`).
+- [ ] The VAPID env vars are added in Vercel (needed for calls when the app is closed).
 - [ ] `NEXT_PUBLIC_SUPABASE_URL` has no `/rest/v1/` at the end.
 - [ ] Supabase **Site URL** is the Vercel URL, not localhost.
 - [ ] `https://your-app.vercel.app/auth/callback` is in **Redirect URLs**.
@@ -361,6 +380,15 @@ npm run start
 - Only public STUN servers are used. On strict mobile or office networks where a direct connection fails, a call may not connect. Adding a TURN server (for example Metered or Cloudflare Calls) fixes that, and a TURN relay carries the media.
 - Calls are not recorded and not stored. Video calls use the front camera by default. The switch button appears when the device has more than one camera.
 
+### Call notifications and ringtone
+
+- **App open in a tab, even in the background:** Supabase Realtime delivers the invite. Connectly shows the call screen, plays the soft chime, and shows a system notification if the tab is hidden.
+- **App closed (or the phone screen is off):** the caller's browser calls `/api/push/call`, and the server sends a Web Push message to the callee's subscribed devices. The service worker shows "Maya is calling" with the system notification sound. Tap it to open the call.
+- **Handshake:** a push can only carry a small alert, not the live call. When the app opens from the notification, it joins the call channel. The caller is still ringing for up to 35 seconds, so the call connects when you tap Accept.
+- **Enable it:** open the profile panel → **Call notifications** → **Turn on call notifications** and allow notifications. Each device is saved separately.
+- **Custom ringtone:** Connectly uses a small synthesized chime (Web Audio, no audio file). It plays a soft D-major chime every 2.9 seconds while a call rings, with a quieter tone for outgoing calls. Browsers do not allow a custom sound for closed-app push messages, so the device plays its own notification sound there; the chime starts as soon as the app opens.
+- **Limits:** iPhone and iPad need the app added to the Home Screen (iOS 16.4 or newer) for Web Push. Notifications need HTTPS or `localhost`. If a user never enabled notifications, calls only reach tabs where the app is open.
+
 ---
 
 ## Themes, privacy lock, and install
@@ -406,6 +434,8 @@ npm run typecheck  # TypeScript check, no output files
 | Messages send but the other tab does not update | Check that `messages`, `message_reactions`, `conversation_members`, and `conversations` are in the `supabase_realtime` publication. The migration adds them. Then check the reconnecting banner. |
 | Call button says the other person is offline | Presence must be connected in both tabs. Open the app in two browsers or devices and sign in with two accounts. |
 | Call rings, then fails or has no sound or video | Allow microphone and camera in the browser. On phones use HTTPS. On strict networks a TURN server is needed (see [How calls work](#how-calls-work)). |
+| "Turn on call notifications" button does not appear or says not set up | Add the VAPID env vars and restart, then run `20261216000000_call_push.sql` in Supabase. Push needs a production build or Vercel, not `npm run dev`. |
+| No notification when Connectly is closed | Turn on call notifications in the profile panel and allow the browser permission. On iPhone, add the app to the Home Screen first. |
 | Attachments upload but do not display | Re-run the migration so the `chat-attachments` bucket and storage policies exist. Check signed URL creation in the browser network tab. |
 | "That username is already taken" | Usernames are unique and case-insensitive. Pick another. |
 | Signup says "Check your inbox" but no email arrives | Check spam, or configure custom SMTP in Supabase. |

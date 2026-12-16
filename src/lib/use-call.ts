@@ -4,6 +4,8 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import type { RealtimeChannel } from "@supabase/supabase-js";
 import { toast } from "sonner";
 
+import { closeCallNotification, showIncomingCallNotification } from "@/lib/push";
+import { ringtone } from "@/lib/ringtone";
 import { createClient } from "@/lib/supabase/client";
 import type { Profile } from "@/lib/types";
 import { firstName } from "@/lib/utils";
@@ -54,8 +56,56 @@ const ICE_SERVERS: RTCIceServer[] = [
   { urls: ["stun:stun.l.google.com:19302", "stun:stun1.l.google.com:19302"] },
 ];
 const RING_TIMEOUT_MS = 35_000;
+const RESTORED_RING_TIMEOUT_MS = 20_000;
+const CONNECT_TIMEOUT_MS = 15_000;
 const DISCONNECT_GRACE_MS = 8_000;
 const SUBSCRIBE_TIMEOUT_MS = 8_000;
+
+/** Read the call details from a notification URL (/chat?call=...&from=...). */
+function parseCallUrl(raw: string): InvitePayload | null {
+  try {
+    const url = new URL(raw, window.location.origin);
+    const callId = url.searchParams.get("call");
+    const fromUserId = url.searchParams.get("from");
+    if (!callId || !fromUserId) return null;
+    return {
+      callId,
+      conversationId: url.searchParams.get("conv") ?? "",
+      fromUserId,
+      fromName: url.searchParams.get("name") || "Someone",
+      fromAvatarUrl: url.searchParams.get("avatar") || null,
+      video: url.searchParams.get("video") === "1",
+    };
+  } catch {
+    return null;
+  }
+}
+
+/** Ask the push API to alert the other person's closed app or background device. */
+async function sendCallPush(calleeId: string, invite: InvitePayload): Promise<void> {
+  try {
+    const supabase = createClient();
+    const { data } = await supabase.auth.getSession();
+    const token = data.session?.access_token;
+    if (!token) return;
+    await fetch("/api/push/call", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({
+        calleeId,
+        callId: invite.callId,
+        conversationId: invite.conversationId,
+        video: invite.video,
+      }),
+      keepalive: true,
+    });
+  } catch {
+    // Realtime still rings tabs that are open.
+  }
+}
 
 function subscribeChannel(channel: RealtimeChannel): Promise<boolean> {
   return new Promise((resolve) => {
@@ -112,11 +162,12 @@ function callsSupported(): boolean {
  * "user-calls:<userId>" for invites and "call:<callId>" for the rest.
  * No media goes through Supabase.
  */
-export function useCall(currentUser: Profile | null) {
+export function useCall(currentUser: Profile | null, enabled = true) {
   const [call, setCall] = useState<CallState | null>(null);
 
   const callRef = useRef<CallState | null>(null);
   const userRef = useRef<Profile | null>(currentUser);
+  const enabledRef = useRef(enabled);
   const channelRef = useRef<RealtimeChannel | null>(null);
   const pcRef = useRef<RTCPeerConnection | null>(null);
   const localStreamRef = useRef<MediaStream | null>(null);
@@ -127,11 +178,17 @@ export function useCall(currentUser: Profile | null) {
   const facingRef = useRef<"user" | "environment">("user");
   const pendingInviteIdRef = useRef<string | null>(null);
   const handleSignalRef = useRef<(signal: SignalPayload) => void>(() => undefined);
-  const receiveInviteRef = useRef<(invite: InvitePayload) => void>(() => undefined);
+  const receiveInviteRef = useRef<(invite: InvitePayload, restored?: boolean) => void>(
+    () => undefined,
+  );
 
   useEffect(() => {
     userRef.current = currentUser;
   }, [currentUser]);
+
+  useEffect(() => {
+    enabledRef.current = enabled;
+  }, [enabled]);
 
   const commit = useCallback((next: CallState | null) => {
     callRef.current = next;
@@ -205,6 +262,8 @@ export function useCall(currentUser: Profile | null) {
   /** End the current call locally and tell the other side, if asked. */
   function endSession(signalType?: SignalType) {
     clearRingTimer();
+    const endingId = callRef.current?.callId;
+    if (endingId) void closeCallNotification(endingId);
     if (signalType) sendSignal({ type: signalType });
 
     const channel = channelRef.current;
@@ -403,9 +462,9 @@ export function useCall(currentUser: Profile | null) {
     }
   }
 
-  async function receiveInvite(invite: InvitePayload) {
+  async function receiveInvite(invite: InvitePayload, restored = false) {
     const me = userRef.current;
-    if (!me) return;
+    if (!me || !enabledRef.current) return;
     if (callRef.current || pendingInviteIdRef.current) return;
     if (!callsSupported()) return;
 
@@ -450,10 +509,23 @@ export function useCall(currentUser: Profile | null) {
       facingMode: "user",
     });
 
-    try {
-      navigator.vibrate?.([180, 120, 180]);
-    } catch {
-      // Vibration is not supported on this device.
+    // A restored call already has a notification from the push message.
+    if (!restored) {
+      try {
+        navigator.vibrate?.([180, 120, 180]);
+      } catch {
+        // Vibration is not supported on this device.
+      }
+      if (document.visibilityState === "hidden" || !document.hasFocus()) {
+        void showIncomingCallNotification({
+          callId: invite.callId,
+          conversationId: invite.conversationId,
+          fromUserId: invite.fromUserId,
+          fromName: invite.fromName || "Someone",
+          fromAvatarUrl: invite.fromAvatarUrl ?? null,
+          video: Boolean(invite.video),
+        });
+      }
     }
 
     const callId = invite.callId;
@@ -463,19 +535,37 @@ export function useCall(currentUser: Profile | null) {
         toast.info(`Missed call from ${firstName(current.peer.name)}.`);
         endSession("decline");
       }
-    }, RING_TIMEOUT_MS);
+    }, restored ? RESTORED_RING_TIMEOUT_MS : RING_TIMEOUT_MS);
   }
 
   // Keep the channel listeners pointed at the latest render's handlers.
   useEffect(() => {
     handleSignalRef.current = (signal) => void handleSignal(signal);
-    receiveInviteRef.current = (invite) => void receiveInvite(invite);
+    receiveInviteRef.current = (invite, restored) => void receiveInvite(invite, restored);
   });
 
-  // Listen for incoming calls while the user is signed in.
+  // Play the soft ringtone only while a call is ringing.
+  const callStatus = call?.status ?? null;
+  const callDirection = call?.direction ?? null;
+  const activeCallId = call?.callId ?? null;
+  useEffect(() => {
+    if (!callStatus || !callDirection) {
+      ringtone.stop();
+      return;
+    }
+    if (callDirection === "incoming" && callStatus === "incoming") {
+      ringtone.start("incoming");
+    } else if (callDirection === "outgoing" && callStatus === "outgoing") {
+      ringtone.start("outgoing");
+    } else {
+      ringtone.stop();
+    }
+  }, [callStatus, callDirection, activeCallId]);
+
+  // Listen for incoming calls while the user is signed in and unlocked.
   const myId = currentUser?.id;
   useEffect(() => {
-    if (!myId) return;
+    if (!myId || !enabled) return;
     const supabase = createClient();
     let disposed = false;
 
@@ -491,15 +581,38 @@ export function useCall(currentUser: Profile | null) {
       })
       .subscribe();
 
+    // A push notification opened the app at /chat?call=... Join that call.
+    const fromLink = parseCallUrl(window.location.href);
+    if (fromLink) {
+      window.history.replaceState(null, "", window.location.pathname);
+      receiveInviteRef.current(fromLink, true);
+    }
+
+    // The service worker focused this tab and forwarded the call link.
+    function handleServiceWorkerMessage(event: MessageEvent) {
+      if (disposed) return;
+      const data = event.data as { type?: string; url?: string } | null;
+      if (!data || data.type !== "connectly:open-call" || typeof data.url !== "string") return;
+      const invite = parseCallUrl(data.url);
+      if (invite) receiveInviteRef.current(invite, true);
+    }
+    if ("serviceWorker" in navigator) {
+      navigator.serviceWorker.addEventListener("message", handleServiceWorkerMessage);
+    }
+
     return () => {
       disposed = true;
+      if ("serviceWorker" in navigator) {
+        navigator.serviceWorker.removeEventListener("message", handleServiceWorkerMessage);
+      }
       void supabase.removeChannel(inviteChannel);
     };
-  }, [myId]);
+  }, [myId, enabled]);
 
   // Stop media and close channels if the workspace unmounts mid-call.
   useEffect(() => {
     return () => {
+      ringtone.stop();
       if (ringTimerRef.current) window.clearTimeout(ringTimerRef.current);
       if (disconnectTimerRef.current) window.clearTimeout(disconnectTimerRef.current);
       const channel = channelRef.current;
@@ -628,6 +741,16 @@ export function useCall(currentUser: Profile | null) {
     window.setTimeout(() => {
       void supabase.removeChannel(inviteChannel);
     }, 2000);
+
+    // Wake devices where the app is closed or in the background.
+    void sendCallPush(peer.id, {
+      callId,
+      conversationId,
+      fromUserId: me.id,
+      fromName: me.display_name,
+      fromAvatarUrl: me.avatar_url ?? null,
+      video,
+    });
   }
 
   async function acceptCall() {
@@ -661,6 +784,22 @@ export function useCall(currentUser: Profile | null) {
       canSwitchCamera,
     });
     sendSignal({ type: "accept" });
+
+    // If the caller already left (for example, opened from an old notification),
+    // do not stay on "Connecting" forever.
+    const acceptedId = state.callId;
+    window.setTimeout(() => {
+      const current = callRef.current;
+      if (
+        current &&
+        current.callId === acceptedId &&
+        current.direction === "incoming" &&
+        current.status === "connecting"
+      ) {
+        toast.error("The call could not connect. The caller may have ended it.");
+        endSession("hangup");
+      }
+    }, CONNECT_TIMEOUT_MS);
   }
 
   function declineCall() {

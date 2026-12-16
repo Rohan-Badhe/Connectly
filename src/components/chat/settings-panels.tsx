@@ -1,7 +1,7 @@
 "use client";
 
-import { useState, type FormEvent } from "react";
-import { Check, Download, Loader2, LockKeyhole, ShieldCheck, Smartphone } from "lucide-react";
+import { useEffect, useState, type FormEvent } from "react";
+import { BellOff, BellRing, Check, Download, Loader2, LockKeyhole, ShieldCheck, Smartphone } from "lucide-react";
 import { toast } from "sonner";
 
 import {
@@ -11,6 +11,12 @@ import {
   isValidPin,
 } from "@/lib/app-lock";
 import { isIosDevice, isStandalone, promptInstall, useCanInstall } from "@/lib/pwa";
+import {
+  disableCallNotifications,
+  enableCallNotifications,
+  getCallNotificationState,
+  type CallNotificationState,
+} from "@/lib/push";
 import { applyTheme, readStoredTheme, THEMES, type ThemeId } from "@/lib/theme";
 import { cn } from "@/lib/utils";
 
@@ -238,6 +244,113 @@ export function PrivacyLockSettings({
           className="mt-3 inline-flex h-10 items-center gap-2 rounded-xl border border-ink/10 bg-card px-4 text-xs font-semibold text-ink transition hover:border-ink/20 focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-brand/20"
         >
           <LockKeyhole size={14} /> Set up app lock
+        </button>
+      )}
+    </section>
+  );
+}
+
+export function CallNotificationSettings() {
+  const [state, setState] = useState<CallNotificationState | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    let cancelled = false;
+    void getCallNotificationState().then((next) => {
+      if (!cancelled) setState(next);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  async function handleEnable() {
+    if (busy) return;
+    setBusy(true);
+    try {
+      const result = await enableCallNotifications();
+      if (result.ok) {
+        setState("on");
+        toast.success("Call notifications are on");
+      } else {
+        toast.error(result.message ?? "Could not turn on call notifications.");
+        setState(await getCallNotificationState());
+      }
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleDisable() {
+    if (busy) return;
+    setBusy(true);
+    try {
+      await disableCallNotifications();
+      setState("off");
+      toast.success("Call notifications are off");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <section aria-labelledby="call-notifications-heading">
+      <h3
+        id="call-notifications-heading"
+        className="flex items-center gap-1.5 text-[13px] font-semibold text-ink"
+      >
+        <BellRing size={14} className="text-brand" /> Call notifications
+      </h3>
+      <p className="mt-0.5 text-xs leading-relaxed text-ink/45">
+        Get an alert when someone calls, even when Connectly is closed. Connectly rings with a
+        soft chime inside the app. When the app is closed, your device plays its own
+        notification sound.
+      </p>
+
+      {state === null ? (
+        <div className="mt-3 inline-flex h-10 items-center gap-2 rounded-xl border border-ink/10 bg-card px-4 text-xs font-medium text-ink/50">
+          <Loader2 size={13} className="animate-spin" /> Checking this device…
+        </div>
+      ) : state === "unsupported" ? (
+        <p className="mt-2 rounded-xl border border-ink/[0.08] bg-paper/60 px-3 py-2.5 text-xs leading-relaxed text-ink/60">
+          This browser does not support call notifications. On iPhone and iPad, add Connectly to
+          your Home Screen first, then turn this on from the installed app.
+        </p>
+      ) : state === "unconfigured" ? (
+        <p className="mt-2 rounded-xl border border-ink/[0.08] bg-paper/60 px-3 py-2.5 text-xs leading-relaxed text-ink/60">
+          Call notifications are not set up on this server yet. Calls still ring while Connectly
+          is open.
+        </p>
+      ) : state === "blocked" ? (
+        <p className="mt-2 rounded-xl border border-amber-500/25 bg-amber-500/[0.08] px-3 py-2.5 text-xs leading-relaxed text-ink/65">
+          Notifications are blocked for this site. Open your browser site settings and allow
+          notifications, then try again.
+        </p>
+      ) : state === "on" ? (
+        <div className="mt-3 flex flex-col gap-2 rounded-[18px] border border-emerald-500/25 bg-emerald-500/[0.07] p-3.5 sm:flex-row sm:items-center sm:justify-between">
+          <span className="flex items-center gap-2 text-[13px] font-medium text-ink">
+            <ShieldCheck size={16} className="text-emerald-600" />
+            Call notifications are on for this device
+          </span>
+          <button
+            type="button"
+            onClick={() => void handleDisable()}
+            disabled={busy}
+            className="inline-flex h-9 items-center gap-1.5 rounded-xl px-3 text-xs font-semibold text-ink/55 transition hover:bg-ink/[0.05] hover:text-ink focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-brand/20 disabled:opacity-50"
+          >
+            {busy ? <Loader2 size={13} className="animate-spin" /> : <BellOff size={13} />}
+            Turn off
+          </button>
+        </div>
+      ) : (
+        <button
+          type="button"
+          onClick={() => void handleEnable()}
+          disabled={busy}
+          className="mt-3 inline-flex h-10 items-center gap-2 rounded-xl bg-contrast px-4 text-xs font-semibold text-on-contrast transition hover:bg-contrast/90 focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-brand/20 disabled:opacity-50"
+        >
+          {busy ? <Loader2 size={14} className="animate-spin" /> : <BellRing size={14} />}
+          Turn on call notifications
         </button>
       )}
     </section>

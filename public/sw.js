@@ -1,8 +1,15 @@
-const CACHE_NAME = "connectly-shell-v1";
+const CACHE_NAME = "connectly-shell-v2";
 const OFFLINE_URL = "/offline";
 const PRECACHE = [OFFLINE_URL, "/icons/icon-192.png", "/icons/icon-512.png"];
 
+// Registered as /sw.js?dev=1 during local development so it does not cache dev chunks.
+const DEV = self.location.search.includes("dev=1");
+
 self.addEventListener("install", (event) => {
+  if (DEV) {
+    event.waitUntil(self.skipWaiting());
+    return;
+  }
   event.waitUntil(
     caches
       .open(CACHE_NAME)
@@ -17,13 +24,19 @@ self.addEventListener("activate", (event) => {
     caches
       .keys()
       .then((keys) =>
-        Promise.all(keys.filter((key) => key !== CACHE_NAME).map((key) => caches.delete(key))),
+        Promise.all(
+          keys
+            .filter((key) => key.startsWith("connectly-") && key !== CACHE_NAME)
+            .map((key) => caches.delete(key)),
+        ),
       )
       .then(() => self.clients.claim()),
   );
 });
 
 self.addEventListener("fetch", (event) => {
+  if (DEV) return;
+
   const request = event.request;
   if (request.method !== "GET") return;
 
@@ -57,4 +70,67 @@ self.addEventListener("fetch", (event) => {
       }),
     );
   }
+});
+
+// Web Push: incoming call while the app is closed or in the background.
+self.addEventListener("push", (event) => {
+  let data = {};
+  try {
+    data = event.data ? event.data.json() : {};
+  } catch {
+    data = {};
+  }
+  if (!data || data.type !== "call") return;
+
+  const title = data.title || "Incoming call on Connectly";
+  const options = {
+    body: data.body || "Tap to open Connectly",
+    icon: "/icons/icon-192.png",
+    badge: "/icons/icon-192.png",
+    tag: `call-${data.callId || Date.now()}`,
+    renotify: true,
+    requireInteraction: true,
+    vibrate: [140, 90, 140],
+    data: { url: data.url || "/chat" },
+  };
+
+  event.waitUntil(self.registration.showNotification(title, options));
+});
+
+self.addEventListener("notificationclick", (event) => {
+  event.notification.close();
+  const url = (event.notification.data && event.notification.data.url) || "/chat";
+
+  event.waitUntil(
+    (async () => {
+      const clientList = await self.clients.matchAll({
+        type: "window",
+        includeUncontrolled: true,
+      });
+
+      for (const client of clientList) {
+        let pathname = "";
+        try {
+          pathname = new URL(client.url).pathname;
+        } catch {
+          pathname = "";
+        }
+        if (pathname === "/chat" || pathname.startsWith("/chat/")) {
+          try {
+            await client.focus();
+          } catch {
+            // Focus can fail if the window is on another screen.
+          }
+          try {
+            client.postMessage({ type: "connectly:open-call", url });
+          } catch {
+            // Fall back to opening a new window below if messaging fails.
+          }
+          return;
+        }
+      }
+
+      await self.clients.openWindow(url);
+    })(),
+  );
 });

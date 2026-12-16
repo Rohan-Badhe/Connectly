@@ -29,7 +29,7 @@ import {
 import { createClient } from "@/lib/supabase/client";
 import type { Conversation, MessagePreview, Profile } from "@/lib/types";
 import { useCall } from "@/lib/use-call";
-import { cn, firstName, otherMember, sortConversations } from "@/lib/utils";
+import { cn, otherMember, sortConversations } from "@/lib/utils";
 
 type InboxMessageRow = {
   id: string;
@@ -62,7 +62,7 @@ export function ChatApp() {
   const activeIdRef = useRef<string | null>(null);
   const conversationRequestRef = useRef(0);
 
-  const call = useCall(profile);
+  const call = useCall(profile, Boolean(profile) && !locked && !profileLoading);
 
   const applyConversations = useCallback(async (uid: string) => {
     const requestId = ++conversationRequestRef.current;
@@ -447,12 +447,6 @@ export function ChatApp() {
     const other = otherMember(activeConversation, profile.id);
     if (!other) {
       toast.error("This person is no longer in the conversation.");
-      return;
-    }
-    if (!onlineIds.has(other.user_id)) {
-      toast.info(
-        `${firstName(other.profile.display_name)} is offline right now. Try again when they are online.`,
-      );
       return;
     }
     void call.startCall(
