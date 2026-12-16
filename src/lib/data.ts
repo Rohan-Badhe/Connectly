@@ -93,7 +93,14 @@ export function errorMessage(error: unknown, fallback = "Something went wrong. P
     return "Email or password is not correct.";
   }
   if (raw.toLowerCase().includes("email not confirmed")) {
-    return "Confirm your email first. Check your inbox for the link.";
+    return "Confirm your email first. Check your inbox for the 8-digit code.";
+  }
+  if (
+    raw.toLowerCase().includes("token has expired") ||
+    raw.toLowerCase().includes("invalid otp") ||
+    code === "otp_expired"
+  ) {
+    return "That code is wrong or expired. Check the code or send a new one.";
   }
   if (raw.toLowerCase().includes("user already registered")) {
     return "An account with this email already exists. Sign in instead.";

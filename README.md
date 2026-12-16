@@ -210,22 +210,26 @@ In **Authentication → URL Configuration**:
   - `http://localhost:3000/auth/callback`
   - `https://your-production-domain.com/auth/callback`
 
-In **Authentication → Providers → Email**:
+In **Authentication → Sign In / Providers → Email**:
 
-- Keep **Enable email confirmations** on for production. New members then get a confirmation link. The signup screen handles both on and off states.
+- Keep **Enable email confirmations** on for production. New members then get an 8-digit code by email. The signup screen handles both on and off states.
+- Set **Email OTP Length** to **8**. Supabase allows 6 to 10 digits. The signup form expects exactly 8 digits.
 - Keep **Enable email change confirmations** on if you add email changes later.
 
 Password reset emails go to `/auth/callback?next=/reset-password`, then to the reset form.
 
-**Make email links work in any browser (recommended).** By default, Supabase email links use a PKCE code. That code only works in the same browser where the form was sent. It fails when the link opens in a mail app or another browser, and the app shows "That sign-in link is invalid or has expired."
-
-To fix this, open **Authentication → Email Templates** and replace the button link in **Confirm signup** with:
+**Signup uses an 8-digit code.** Open **Authentication → Email Templates**, edit **Confirm signup**, and put `{{ .Token }}` in the message, for example:
 
 ```html
-<a href="{{ .SiteURL }}/auth/callback?token_hash={{ .TokenHash }}&type=signup&next=/chat">Confirm email address</a>
+<h2>Your Connectly code</h2>
+<p>Enter this 8-digit code to activate your account:</p>
+<p style="font-size:24px;font-weight:700;letter-spacing:4px">{{ .Token }}</p>
+<p>This code expires in 1 hour.</p>
 ```
 
-And in **Reset password**:
+Remove `{{ .ConfirmationURL }}` from this template so the email contains the code only.
+
+**Password reset links work in any browser.** By default, Supabase links use a PKCE code that only works in the same browser where the form was sent. In **Reset password**:
 
 ```html
 <a href="{{ .SiteURL }}/auth/callback?token_hash={{ .TokenHash }}&type=recovery&next=/reset-password">Reset password</a>
@@ -428,7 +432,8 @@ npm run typecheck  # TypeScript check, no output files
 | --- | --- |
 | Login page shows the setup checklist | Env vars are missing in `.env.local`. Add both and restart `npm run dev`. |
 | "Your profile could not be found" | The SQL migration did not run, or the `on_auth_user_created` trigger was removed. Re-run the migration and sign up again. |
-| Confirmation or reset links go to the wrong URL | Add the exact `/auth/callback` URL in Supabase Auth → URL Configuration and set `NEXT_PUBLIC_SITE_URL`. |
+| Signup code is rejected or the email shows no code | Set **Email OTP Length** to **8** in Supabase Auth → Email, and put `{{ .Token }}` in the **Confirm signup** template. |
+| Reset links go to the wrong URL | Add the exact `/auth/callback` URL in Supabase Auth → URL Configuration and set `NEXT_PUBLIC_SITE_URL`. |
 | "That sign-in link is invalid or has expired" | Update the email templates to the `token_hash` links in [step 3](#3-configure-auth-redirect-urls). |
 | "Too many attempts. Wait a moment and try again." | The built-in Supabase email limit was hit (about 2 per hour). Wait, or set up custom SMTP. |
 | Messages send but the other tab does not update | Check that `messages`, `message_reactions`, `conversation_members`, and `conversations` are in the `supabase_realtime` publication. The migration adds them. Then check the reconnecting banner. |

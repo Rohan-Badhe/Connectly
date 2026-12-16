@@ -3,13 +3,12 @@
 import { useState, type FormEvent } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { Eye, EyeOff, Loader2, MailCheck, UserPlus } from "lucide-react";
+import { Eye, EyeOff, KeyRound, Loader2, MailCheck, UserPlus } from "lucide-react";
 import { z } from "zod";
 
 import { FormAlert } from "@/components/auth/form-alert";
 import { fieldLabelClass, inputClass, primaryButtonClass } from "@/components/ui/styles";
 import { errorMessage } from "@/lib/data";
-import { getSiteUrl } from "@/lib/env";
 import { createClient } from "@/lib/supabase/client";
 
 const signupSchema = z.object({
@@ -44,12 +43,9 @@ export function SignupForm() {
   const [error, setError] = useState<string | null>(null);
   const [pending, setPending] = useState(false);
   const [needsConfirmation, setNeedsConfirmation] = useState(false);
+  const [code, setCode] = useState("");
+  const [verifyPending, setVerifyPending] = useState(false);
   const [resendState, setResendState] = useState<"idle" | "sending" | "sent">("idle");
-
-  function redirectUrl(): string {
-    const base = getSiteUrl() ?? window.location.origin;
-    return `${base}/auth/callback?next=/chat`;
-  }
 
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -74,7 +70,6 @@ export function SignupForm() {
         email: parsed.data.email,
         password: parsed.data.password,
         options: {
-          emailRedirectTo: redirectUrl(),
           data: {
             display_name: parsed.data.displayName,
             username: parsed.data.username,
@@ -101,20 +96,53 @@ export function SignupForm() {
     }
   }
 
+  async function handleVerify(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    setError(null);
+
+    if (!/^\d{8}$/.test(code)) {
+      setError("Enter the 8-digit code from your email.");
+      return;
+    }
+
+    setVerifyPending(true);
+    try {
+      const supabase = createClient();
+      const { error: verifyError } = await supabase.auth.verifyOtp({
+        email: email.trim(),
+        token: code,
+        type: "email",
+      });
+
+      if (verifyError) {
+        setError(errorMessage(verifyError));
+        return;
+      }
+
+      router.replace("/chat");
+      router.refresh();
+    } catch (caught) {
+      setError(errorMessage(caught));
+    } finally {
+      setVerifyPending(false);
+    }
+  }
+
   async function resendEmail() {
+    setError(null);
     setResendState("sending");
     try {
       const supabase = createClient();
       const { error: resendError } = await supabase.auth.resend({
         type: "signup",
         email: email.trim(),
-        options: { emailRedirectTo: redirectUrl() },
       });
       if (resendError) {
         setError(errorMessage(resendError));
         setResendState("idle");
         return;
       }
+      setCode("");
       setResendState("sent");
     } catch (caught) {
       setError(errorMessage(caught));
@@ -124,37 +152,66 @@ export function SignupForm() {
 
   if (needsConfirmation) {
     return (
-      <div className="animate-rise text-center">
-        <span className="mx-auto grid size-16 place-items-center rounded-3xl bg-brand/10 text-brand">
-          <MailCheck size={28} />
-        </span>
-        <h1 className="mt-6 text-[30px] font-semibold tracking-[-0.04em] text-ink">
-          Check your inbox
-        </h1>
-        <p className="mx-auto mt-3 max-w-sm text-[15px] leading-relaxed text-ink/55">
-          We sent a confirmation link to <span className="font-semibold text-ink">{email.trim()}</span>.
-          Open it to activate your account and jump into Connectly.
-        </p>
-        {error && (
-          <div className="mt-5 text-left">
-            <FormAlert>{error}</FormAlert>
+      <div className="animate-rise">
+        <div className="text-center">
+          <span className="mx-auto grid size-16 place-items-center rounded-3xl bg-brand/10 text-brand">
+            <MailCheck size={28} />
+          </span>
+          <h1 className="mt-6 text-[30px] font-semibold tracking-[-0.04em] text-ink">
+            Enter your code
+          </h1>
+          <p className="mx-auto mt-3 max-w-sm text-[15px] leading-relaxed text-ink/55">
+            We sent an 8-digit code to{" "}
+            <span className="font-semibold text-ink">{email.trim()}</span>. Enter the code to
+            activate your account.
+          </p>
+        </div>
+        <form onSubmit={handleVerify} className="mt-7 space-y-4" noValidate>
+          {error && <FormAlert>{error}</FormAlert>}
+          <div>
+            <label htmlFor="signup-code" className={fieldLabelClass}>
+              8-digit verification code
+            </label>
+            <input
+              id="signup-code"
+              name="code"
+              type="text"
+              inputMode="numeric"
+              autoComplete="one-time-code"
+              pattern="[0-9]*"
+              placeholder="00000000"
+              maxLength={8}
+              value={code}
+              onChange={(event) => setCode(event.target.value.replace(/\D/g, "").slice(0, 8))}
+              className={`${inputClass} text-center text-xl font-semibold tracking-[0.3em]`}
+              required
+            />
+            <p className="mt-1.5 text-xs text-ink/40">Use only the 8 numbers from the email.</p>
           </div>
-        )}
+          <button type="submit" disabled={verifyPending} className={`${primaryButtonClass} w-full`}>
+            {verifyPending ? <Loader2 size={17} className="animate-spin" /> : <KeyRound size={17} />}
+            {verifyPending ? "Checking your code…" : "Verify code"}
+          </button>
+        </form>
         <button
           type="button"
           onClick={resendEmail}
           disabled={resendState === "sending"}
-          className={`${primaryButtonClass} mt-7 w-full`}
+          className="mt-4 inline-flex h-11 w-full items-center justify-center gap-2 rounded-2xl border border-ink/10 bg-card text-sm font-semibold text-ink transition hover:border-ink/20 focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-brand/20 disabled:opacity-50"
         >
-          {resendState === "sending" && <Loader2 size={17} className="animate-spin" />}
-          {resendState === "sent" ? "Email sent again" : resendState === "sending" ? "Sending…" : "Resend confirmation email"}
+          {resendState === "sending" && <Loader2 size={16} className="animate-spin" />}
+          {resendState === "sent" ? "New code sent" : resendState === "sending" ? "Sending…" : "Send a new code"}
         </button>
-        <p className="mt-6 text-sm text-ink/55">
+        {resendState === "sent" && (
+          <p className="mt-2 text-center text-xs text-ink/45">Check your inbox for the new code.</p>
+        )}
+        <p className="mt-6 text-center text-sm text-ink/55">
           Wrong address?{" "}
           <button
             type="button"
             onClick={() => {
               setNeedsConfirmation(false);
+              setCode("");
               setResendState("idle");
               setError(null);
             }}
