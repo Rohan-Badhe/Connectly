@@ -5,7 +5,7 @@ import type { RealtimeChannel } from "@supabase/supabase-js";
 import { toast } from "sonner";
 
 import { closeCallNotification, showIncomingCallNotification } from "@/lib/push";
-import { ringtone } from "@/lib/ringtone";
+import { ringtone, unlockRingtone } from "@/lib/ringtone";
 import { createClient } from "@/lib/supabase/client";
 import type { Profile } from "@/lib/types";
 import { firstName } from "@/lib/utils";
@@ -543,6 +543,19 @@ export function useCall(currentUser: Profile | null, enabled = true) {
     handleSignalRef.current = (signal) => void handleSignal(signal);
     receiveInviteRef.current = (invite, restored) => void receiveInvite(invite, restored);
   });
+
+  // Browsers need one click or touch before they allow sound. Unlock on the first one.
+  useEffect(() => {
+    const unlock = () => unlockRingtone();
+    window.addEventListener("pointerdown", unlock, { passive: true });
+    window.addEventListener("keydown", unlock);
+    window.addEventListener("touchstart", unlock, { passive: true });
+    return () => {
+      window.removeEventListener("pointerdown", unlock);
+      window.removeEventListener("keydown", unlock);
+      window.removeEventListener("touchstart", unlock);
+    };
+  }, []);
 
   // Play the soft ringtone only while a call is ringing.
   const callStatus = call?.status ?? null;

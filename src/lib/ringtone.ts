@@ -19,31 +19,45 @@ const PATTERNS: Record<RingKind, { intervalMs: number; notes: Note[] }> = {
   incoming: {
     intervalMs: 2900,
     notes: [
-      { freq: 587.33, at: 0, gain: 0.075, decay: 1.05 }, // D5
-      { freq: 880, at: 0.22, gain: 0.045, decay: 0.95 }, // A5
-      { freq: 1174.66, at: 0.44, gain: 0.018, decay: 0.8 }, // D6, faint shimmer
+      { freq: 587.33, at: 0, gain: 0.16, decay: 1.05 }, // D5
+      { freq: 880, at: 0.22, gain: 0.1, decay: 0.95 }, // A5
+      { freq: 1174.66, at: 0.44, gain: 0.045, decay: 0.8 }, // D6, faint shimmer
     ],
   },
   outgoing: {
     intervalMs: 3200,
     notes: [
-      { freq: 440, at: 0, gain: 0.034, decay: 0.8 }, // A4
-      { freq: 659.25, at: 0.26, gain: 0.02, decay: 0.7 }, // E5
+      { freq: 440, at: 0, gain: 0.08, decay: 0.8 }, // A4
+      { freq: 659.25, at: 0.26, gain: 0.05, decay: 0.7 }, // E5
     ],
   },
 };
 
 type AudioContextCtor = typeof AudioContext;
 
+// One shared context. It is created or resumed on the first user gesture so
+// later calls are allowed to play sound, even if the call starts after a click.
+let sharedCtx: AudioContext | null = null;
+
 function getAudioContext(): AudioContext | null {
   if (typeof window === "undefined") return null;
+  if (sharedCtx && sharedCtx.state !== "closed") return sharedCtx;
   const w = window as typeof window & { webkitAudioContext?: AudioContextCtor };
   const Ctor = window.AudioContext ?? w.webkitAudioContext;
   if (!Ctor) return null;
   try {
-    return new Ctor();
+    sharedCtx = new Ctor();
+    return sharedCtx;
   } catch {
     return null;
+  }
+}
+
+/** Call from a click or touch so the browser lets the ringtone play later. */
+export function unlockRingtone(): void {
+  const ctx = getAudioContext();
+  if (ctx && ctx.state === "suspended") {
+    void ctx.resume().catch(() => undefined);
   }
 }
 
@@ -111,26 +125,25 @@ class Ringtone {
     this.ctx = null;
     this.master = null;
     this.kind = null;
-    if (!ctx) return;
+    if (!ctx || !master) return;
 
     try {
-      if (master) {
-        const now = ctx.currentTime;
-        master.gain.cancelScheduledValues(now);
-        master.gain.setValueAtTime(Math.max(master.gain.value, 0.0001), now);
-        master.gain.exponentialRampToValueAtTime(0.0001, now + 0.09);
-      }
+      const now = ctx.currentTime;
+      master.gain.cancelScheduledValues(now);
+      master.gain.setValueAtTime(Math.max(master.gain.value, 0.0001), now);
+      master.gain.exponentialRampToValueAtTime(0.0001, now + 0.09);
     } catch {
       // The context may already be closing.
     }
 
+    // Keep the shared context open so the next call can ring without a new gesture.
     window.setTimeout(() => {
       try {
-        void ctx.close().catch(() => undefined);
+        master.disconnect();
       } catch {
-        // Already closed.
+        // Already disconnected.
       }
-    }, 130);
+    }, 150);
   }
 
   private playPattern(kind: RingKind, ctx: AudioContext, master: GainNode) {
