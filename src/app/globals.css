@@ -1,0 +1,270 @@
+@import "tailwindcss";
+
+/* Theme palettes. Each theme sets the same tokens so every component follows it. */
+:root,
+[data-theme="cream"] {
+  color-scheme: light;
+  --c-paper: #f4f1ea;
+  --c-surface: #fffdf9;
+  --c-panel: #fbf9f5;
+  --c-card: #ffffff;
+  --c-canvas: #f7f5f0;
+  --c-ink: #17142f;
+  --c-ink-soft: #2a2548;
+  --c-brand: #6c5ce7;
+  --c-brand-strong: #5646dd;
+  --c-coral: #ff7a59;
+  --c-contrast: #17142f;
+  --c-on-contrast: #ffffff;
+  --c-rail: #17142f;
+  --c-bubble-from: #2a2452;
+  --c-bubble-to: #17142f;
+  --c-dot: rgba(23, 20, 47, 0.055);
+  --c-card-border: rgba(23, 20, 47, 0.08);
+}
+
+[data-theme="sage"] {
+  color-scheme: light;
+  --c-paper: #eaf0e9;
+  --c-surface: #f9fcf8;
+  --c-panel: #f1f6f0;
+  --c-card: #ffffff;
+  --c-canvas: #eff5ee;
+  --c-ink: #1c2a24;
+  --c-ink-soft: #2c4238;
+  --c-brand: #4f8a6d;
+  --c-brand-strong: #3b6f56;
+  --c-coral: #e58a62;
+  --c-contrast: #1c2a24;
+  --c-on-contrast: #ffffff;
+  --c-rail: #1a2822;
+  --c-bubble-from: #3a7059;
+  --c-bubble-to: #23483a;
+  --c-dot: rgba(28, 42, 36, 0.06);
+  --c-card-border: rgba(28, 42, 36, 0.08);
+}
+
+[data-theme="ocean"] {
+  color-scheme: light;
+  --c-paper: #e8f0f6;
+  --c-surface: #f9fcff;
+  --c-panel: #f0f6fb;
+  --c-card: #ffffff;
+  --c-canvas: #edf4fa;
+  --c-ink: #122435;
+  --c-ink-soft: #1e3a52;
+  --c-brand: #3f86c9;
+  --c-brand-strong: #2e6dab;
+  --c-coral: #ee8d6b;
+  --c-contrast: #122435;
+  --c-on-contrast: #ffffff;
+  --c-rail: #102233;
+  --c-bubble-from: #2f74b3;
+  --c-bubble-to: #1d4a76;
+  --c-dot: rgba(18, 36, 53, 0.055);
+  --c-card-border: rgba(18, 36, 53, 0.08);
+}
+
+[data-theme="night"] {
+  color-scheme: dark;
+  --c-paper: #0b0e16;
+  --c-surface: #121724;
+  --c-panel: #0f1420;
+  --c-card: #1a2133;
+  --c-canvas: #0e1320;
+  --c-ink: #eef0fb;
+  --c-ink-soft: #cfd3ee;
+  --c-brand: #9484ff;
+  --c-brand-strong: #b3a7ff;
+  --c-coral: #ff9b7d;
+  --c-contrast: #ecebff;
+  --c-on-contrast: #14142b;
+  --c-rail: #090c14;
+  --c-bubble-from: #6a59f2;
+  --c-bubble-to: #4f40cf;
+  --c-dot: rgba(255, 255, 255, 0.055);
+  --c-card-border: rgba(255, 255, 255, 0.09);
+}
+
+@theme {
+  --animate-float: float 6s ease-in-out infinite;
+  --animate-float-slow: float 9s ease-in-out infinite;
+  --animate-rise: rise 0.55s cubic-bezier(0.22, 1, 0.36, 1) both;
+  --animate-pop: pop 0.18s ease-out both;
+  --animate-bounce-dot: bounce-dot 1.2s ease-in-out infinite;
+  --animate-shimmer: shimmer 1.6s linear infinite;
+}
+
+@theme inline {
+  --color-ink: var(--c-ink);
+  --color-ink-soft: var(--c-ink-soft);
+  --color-paper: var(--c-paper);
+  --color-surface: var(--c-surface);
+  --color-panel: var(--c-panel);
+  --color-card: var(--c-card);
+  --color-canvas: var(--c-canvas);
+  --color-brand: var(--c-brand);
+  --color-brand-strong: var(--c-brand-strong);
+  --color-coral: var(--c-coral);
+  --color-contrast: var(--c-contrast);
+  --color-on-contrast: var(--c-on-contrast);
+  --color-rail: var(--c-rail);
+  --font-sans: var(--font-geist-sans), ui-sans-serif, system-ui, sans-serif;
+  --font-display: var(--font-instrument-serif), ui-serif, Georgia, serif;
+}
+
+@keyframes float {
+  0%,
+  100% {
+    transform: translateY(0);
+  }
+  50% {
+    transform: translateY(-10px);
+  }
+}
+
+@keyframes rise {
+  from {
+    opacity: 0;
+    transform: translateY(18px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes pop {
+  from {
+    opacity: 0;
+    transform: translateY(10px) scale(0.98);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes bounce-dot {
+  0%,
+  60%,
+  100% {
+    transform: translateY(0);
+    opacity: 0.45;
+  }
+  30% {
+    transform: translateY(-4px);
+    opacity: 1;
+  }
+}
+
+@keyframes shimmer {
+  from {
+    background-position: 200% 0;
+  }
+  to {
+    background-position: -200% 0;
+  }
+}
+
+html,
+body {
+  height: 100%;
+}
+
+body {
+  background: var(--c-paper);
+  color: var(--c-ink);
+  font-family: var(--font-sans);
+  -webkit-font-smoothing: antialiased;
+  -webkit-text-size-adjust: 100%;
+  text-rendering: optimizeLegibility;
+  transition: background-color 0.25s ease, color 0.25s ease;
+}
+
+::selection {
+  background: color-mix(in srgb, var(--c-brand) 26%, transparent);
+  color: var(--c-ink);
+}
+
+button,
+[role="button"],
+a {
+  -webkit-tap-highlight-color: transparent;
+}
+
+button:not(:disabled),
+[role="button"] {
+  cursor: pointer;
+}
+
+dialog::backdrop {
+  background: rgba(9, 8, 22, 0.58);
+  backdrop-filter: blur(4px);
+}
+
+/* Keep inputs at 16px on phones so iOS Safari does not zoom in on focus. */
+@media (max-width: 767px) {
+  input:not([type="checkbox"]):not([type="radio"]):not([type="file"]),
+  textarea,
+  select {
+    font-size: 16px;
+  }
+}
+
+@layer utilities {
+  .no-scrollbar {
+    scrollbar-width: none;
+  }
+
+  .no-scrollbar::-webkit-scrollbar {
+    display: none;
+  }
+
+  .thin-scrollbar {
+    scrollbar-width: thin;
+    scrollbar-color: color-mix(in srgb, var(--c-ink) 22%, transparent) transparent;
+  }
+
+  .thin-scrollbar::-webkit-scrollbar {
+    width: 6px;
+    height: 6px;
+  }
+
+  .thin-scrollbar::-webkit-scrollbar-thumb {
+    border-radius: 999px;
+    background: color-mix(in srgb, var(--c-ink) 22%, transparent);
+  }
+
+  .chat-canvas {
+    background-color: var(--c-canvas);
+    background-image:
+      radial-gradient(
+        circle at 12% 8%,
+        color-mix(in srgb, var(--c-brand) 8%, transparent),
+        transparent 28%
+      ),
+      radial-gradient(
+        circle at 88% 92%,
+        color-mix(in srgb, var(--c-coral) 8%, transparent),
+        transparent 30%
+      ),
+      radial-gradient(var(--c-dot) 0.7px, transparent 0.7px);
+    background-size: auto, auto, 22px 22px;
+  }
+
+  .bubble-own {
+    background-image: linear-gradient(135deg, var(--c-bubble-from) 0%, var(--c-bubble-to) 100%);
+  }
+
+  .skeleton-shimmer {
+    background: linear-gradient(
+      90deg,
+      color-mix(in srgb, var(--c-ink) 5%, transparent) 25%,
+      color-mix(in srgb, var(--c-ink) 10%, transparent) 37%,
+      color-mix(in srgb, var(--c-ink) 5%, transparent) 63%
+    );
+    background-size: 200% 100%;
+    animation: var(--animate-shimmer);
+  }
+}
