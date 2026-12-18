@@ -112,6 +112,7 @@ export async function POST(request: Request) {
   const payload = JSON.stringify({
     type: "call",
     callId,
+    seq: Date.now(),
     title: `${callerName} is calling`,
     body: video ? "Incoming video call" : "Incoming voice call",
     url: `/chat?${params.toString()}`,

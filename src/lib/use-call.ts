@@ -24,6 +24,8 @@ export type CallState = {
   video: boolean;
   direction: "outgoing" | "incoming";
   status: CallStatus;
+  /** True after the receiver's app answered the invite (the phone is ringing). */
+  ringing: boolean;
   peer: CallPeer;
   localStream: MediaStream | null;
   remoteStream: MediaStream | null;
@@ -34,7 +36,15 @@ export type CallState = {
   facingMode: "user" | "environment";
 };
 
-type SignalType = "accept" | "decline" | "cancel" | "offer" | "answer" | "ice" | "hangup";
+type SignalType =
+  | "ringing"
+  | "accept"
+  | "decline"
+  | "cancel"
+  | "offer"
+  | "answer"
+  | "ice"
+  | "hangup";
 
 type SignalPayload = {
   type: SignalType;
@@ -60,6 +70,7 @@ const RESTORED_RING_TIMEOUT_MS = 20_000;
 const CONNECT_TIMEOUT_MS = 15_000;
 const DISCONNECT_GRACE_MS = 8_000;
 const SUBSCRIBE_TIMEOUT_MS = 8_000;
+const PUSH_REPEAT_MS = 3_200;
 
 /** Read the call details from a notification URL (/chat?call=...&from=...). */
 function parseCallUrl(raw: string): InvitePayload | null {
@@ -174,6 +185,7 @@ export function useCall(currentUser: Profile | null, enabled = true) {
   const remoteStreamRef = useRef<MediaStream | null>(null);
   const pendingIceRef = useRef<RTCIceCandidateInit[]>([]);
   const ringTimerRef = useRef<number | null>(null);
+  const pushRepeatRef = useRef<number | null>(null);
   const disconnectTimerRef = useRef<number | null>(null);
   const facingRef = useRef<"user" | "environment">("user");
   const pendingInviteIdRef = useRef<string | null>(null);
@@ -208,6 +220,13 @@ export function useCall(currentUser: Profile | null, enabled = true) {
     if (ringTimerRef.current) {
       window.clearTimeout(ringTimerRef.current);
       ringTimerRef.current = null;
+    }
+  }
+
+  function stopPushRepeat() {
+    if (pushRepeatRef.current) {
+      window.clearInterval(pushRepeatRef.current);
+      pushRepeatRef.current = null;
     }
   }
 
@@ -262,6 +281,7 @@ export function useCall(currentUser: Profile | null, enabled = true) {
   /** End the current call locally and tell the other side, if asked. */
   function endSession(signalType?: SignalType) {
     clearRingTimer();
+    stopPushRepeat();
     const endingId = callRef.current?.callId;
     if (endingId) void closeCallNotification(endingId);
     if (signalType) sendSignal({ type: signalType });
@@ -391,6 +411,14 @@ export function useCall(currentUser: Profile | null, enabled = true) {
 
     try {
       switch (signal.type) {
+        case "ringing": {
+          if (state.direction !== "outgoing" || state.status !== "outgoing" || state.ringing) {
+            return;
+          }
+          stopPushRepeat();
+          patch({ ringing: true });
+          break;
+        }
         case "accept": {
           if (state.direction !== "outgoing" || state.status !== "outgoing") return;
           clearRingTimer();
@@ -495,6 +523,7 @@ export function useCall(currentUser: Profile | null, enabled = true) {
       video: Boolean(invite.video),
       direction: "incoming",
       status: "incoming",
+      ringing: true,
       peer: {
         id: invite.fromUserId,
         name: invite.fromName || "Someone",
@@ -508,6 +537,9 @@ export function useCall(currentUser: Profile | null, enabled = true) {
       canSwitchCamera: false,
       facingMode: "user",
     });
+
+    // Tell the caller this phone is now ringing.
+    sendSignal({ type: "ringing" });
 
     // A restored call already has a notification from the push message.
     if (!restored) {
@@ -627,6 +659,7 @@ export function useCall(currentUser: Profile | null, enabled = true) {
     return () => {
       ringtone.stop();
       if (ringTimerRef.current) window.clearTimeout(ringTimerRef.current);
+      if (pushRepeatRef.current) window.clearInterval(pushRepeatRef.current);
       if (disconnectTimerRef.current) window.clearTimeout(disconnectTimerRef.current);
       const channel = channelRef.current;
       channelRef.current = null;
@@ -701,6 +734,7 @@ export function useCall(currentUser: Profile | null, enabled = true) {
       video,
       direction: "outgoing",
       status: "outgoing",
+      ringing: false,
       peer,
       localStream: new MediaStream(localStream.getTracks()),
       remoteStream: null,
@@ -756,14 +790,33 @@ export function useCall(currentUser: Profile | null, enabled = true) {
     }, 2000);
 
     // Wake devices where the app is closed or in the background.
-    void sendCallPush(peer.id, {
+    const inviteForPush: InvitePayload = {
       callId,
       conversationId,
       fromUserId: me.id,
       fromName: me.display_name,
       fromAvatarUrl: me.avatar_url ?? null,
       video,
-    });
+    };
+    void sendCallPush(peer.id, inviteForPush);
+
+    // If the receiver's app is closed, keep alerting the phone until it answers
+    // the invite or the ring timeout ends.
+    stopPushRepeat();
+    pushRepeatRef.current = window.setInterval(() => {
+      const current = callRef.current;
+      if (
+        !current ||
+        current.callId !== callId ||
+        current.direction !== "outgoing" ||
+        current.status !== "outgoing" ||
+        current.ringing
+      ) {
+        stopPushRepeat();
+        return;
+      }
+      void sendCallPush(peer.id, inviteForPush);
+    }, PUSH_REPEAT_MS);
   }
 
   async function acceptCall() {

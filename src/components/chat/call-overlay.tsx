@@ -104,7 +104,7 @@ export function CallOverlay({
   if (call.status === "incoming") {
     statusText = `Incoming ${call.video ? "video" : "voice"} call`;
   } else if (call.status === "outgoing") {
-    statusText = "Calling…";
+    statusText = call.ringing ? "Ringing…" : "Calling…";
   } else if (call.status === "connecting") {
     statusText = "Connecting…";
   }

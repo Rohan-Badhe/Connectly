@@ -1,4 +1,4 @@
-const CACHE_NAME = "connectly-shell-v2";
+const CACHE_NAME = "connectly-shell-v3";
 const OFFLINE_URL = "/offline";
 const PRECACHE = [OFFLINE_URL, "/icons/icon-192.png", "/icons/icon-512.png"];
 
@@ -83,14 +83,19 @@ self.addEventListener("push", (event) => {
   if (!data || data.type !== "call") return;
 
   const title = data.title || "Incoming call on Connectly";
+  // A new tag on each repeated push makes the phone alert again like a ring.
+  const tag = data.seq
+    ? `call-${data.callId || "x"}-${data.seq}`
+    : `call-${data.callId || Date.now()}`;
   const options = {
     body: data.body || "Tap to open Connectly",
     icon: "/icons/icon-192.png",
     badge: "/icons/icon-192.png",
-    tag: `call-${data.callId || Date.now()}`,
+    tag,
     renotify: true,
+    silent: false,
     requireInteraction: true,
-    vibrate: [140, 90, 140],
+    vibrate: [400, 250, 400, 250, 400],
     data: { url: data.url || "/chat" },
   };
 
