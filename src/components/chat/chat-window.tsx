@@ -47,6 +47,7 @@ import {
   sendMessage,
   uploadChatAttachment,
 } from "@/lib/data";
+import { sendMessagePush } from "@/lib/push";
 import { createClient } from "@/lib/supabase/client";
 import type {
   Attachment,
@@ -641,6 +642,10 @@ export function ChatWindow({
         sender: currentUser,
         attachments: optimisticAttachments,
         reactions: [],
+        kind: "text",
+        call_video: null,
+        call_outcome: null,
+        call_duration_seconds: null,
         reply: reply
           ? {
               id: reply.id,
@@ -754,6 +759,9 @@ export function ChatWindow({
           message.id === messageId ? { ...message, pending: false } : message,
         ),
       );
+
+      // Alert the other person's phone when their app is closed or in the background.
+      void sendMessagePush(savedId);
 
       try {
         const server = await fetchMessageById(savedId);
@@ -960,7 +968,12 @@ export function ChatWindow({
   const lastOwnMessage = useMemo(() => {
     for (let index = messages.length - 1; index >= 0; index -= 1) {
       const message = messages[index];
-      if (message.sender_id === currentUser.id && !message.deleted_at && !message.failed) {
+      if (
+        message.sender_id === currentUser.id &&
+        !message.deleted_at &&
+        !message.failed &&
+        message.kind !== "call"
+      ) {
         return message;
       }
     }
@@ -1158,6 +1171,8 @@ export function ChatWindow({
                   const grouped =
                     !showDivider &&
                     Boolean(previous) &&
+                    message.kind !== "call" &&
+                    previous.kind !== "call" &&
                     previous.sender_id === message.sender_id &&
                     !message.deleted_at &&
                     !previous.deleted_at &&
@@ -1168,7 +1183,7 @@ export function ChatWindow({
                   const showAvatar = !isOwn && !grouped;
                   const showSenderName = isGroup && !isOwn && !grouped;
                   const receipt =
-                    message.id === lastOwnMessage?.id && !message.pending
+                    message.kind !== "call" && message.id === lastOwnMessage?.id && !message.pending
                       ? receiptFor(message)
                       : null;
 

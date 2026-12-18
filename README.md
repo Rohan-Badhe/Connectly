@@ -176,7 +176,7 @@ You need two free accounts: [Supabase](https://supabase.com) and [Vercel](https:
 **Option A: SQL Editor (fastest)**
 
 1. Open **SQL Editor → New query** in the Supabase dashboard.
-2. Paste the full contents of `supabase/migrations/20261215000000_connectly_init.sql` and click **Run**. Then paste the full contents of `supabase/migrations/20261216000000_call_push.sql` and click **Run** again. Both scripts are safe to run more than once.
+2. Paste the full contents of `supabase/migrations/20261215000000_connectly_init.sql` and click **Run**. Then paste `supabase/migrations/20261216000000_call_push.sql` and click **Run**. Then paste `supabase/migrations/20261218000000_call_history_and_push.sql` and click **Run**. All scripts are safe to run more than once.
 
 **Option B: Supabase CLI**
 
@@ -198,6 +198,8 @@ The migration creates:
 - **Realtime publication** entries and `replica identity full` for delete/update events
 
 The second file, `20261216000000_call_push.sql`, adds the `push_subscriptions` table and three RPCs: `save_push_subscription`, `delete_push_subscription`, and `get_call_push_targets`. It is needed for call notifications when the app is closed.
+
+The third file, `20261218000000_call_history_and_push.sql`, adds call log entries to chat history (`messages.kind`, `call_video`, `call_outcome`, `call_duration_seconds`, and the `log_call` RPC). It also adds `get_push_targets` for message notifications and `get_my_push_targets` for the test button.
 
 If your project already has a `supabase_realtime` publication, the migration adds the four tables only when they are missing.
 
@@ -382,14 +384,15 @@ npm run start
 - The caller must see the other person online (green dot). Both users need a browser with microphone and camera access.
 - Browsers allow microphone and camera only on `localhost` or HTTPS. On a phone, use the deployed HTTPS URL, not a plain `http://192.168.x.x` address.
 - Only public STUN servers are used. On strict mobile or office networks where a direct connection fails, a call may not connect. Adding a TURN server (for example Metered or Cloudflare Calls) fixes that, and a TURN relay carries the media.
-- Calls are not recorded and not stored. Video calls use the front camera by default. The switch button appears when the device has more than one camera.
+- Calls are not recorded. Each finished call adds a small call entry to the chat history (answered, missed, declined or canceled, with duration when answered). Video calls use the front camera by default. The switch button appears when the device has more than one camera.
 
 ### Call notifications and ringtone
 
 - **App open in a tab, even in the background:** Supabase Realtime delivers the invite. Connectly shows the call screen, plays the soft chime, and shows a system notification if the tab is hidden.
 - **App closed (or the phone screen is off):** the caller's browser calls `/api/push/call`, and the server sends a Web Push message to the callee's subscribed devices. The service worker shows "Maya is calling" with the system notification sound. Tap it to open the call.
 - **Handshake:** a push can only carry a small alert, not the live call. When the app opens from the notification, it joins the call channel. The caller is still ringing for up to 35 seconds, so the call connects when you tap Accept.
-- **Enable it:** open the profile panel → **Call notifications** → **Turn on call notifications** and allow notifications. Each device is saved separately.
+- **Message notifications:** after you send a message, the server sends a Web Push alert to the other members' saved devices. If the receiver's app is closed or in the background, the phone shows the message and sound. Tap it to open that chat.
+- **Enable it:** open the profile panel → **Call and message notifications** → **Turn on notifications** and allow notifications. Each device is saved separately. Use **Send test** to check this device. If the test fails, the message tells you why.
 - **Custom ringtone:** Connectly uses a small synthesized chime (Web Audio, no audio file). It plays a soft D-major chime every 2.9 seconds while a call rings, with a quieter tone for outgoing calls. Browsers do not allow a custom sound for closed-app push messages, so the device plays its own notification sound there; the chime starts as soon as the app opens.
 - **Limits:** iPhone and iPad need the app added to the Home Screen (iOS 16.4 or newer) for Web Push. Notifications need HTTPS or `localhost`. If a user never enabled notifications, calls only reach tabs where the app is open.
 

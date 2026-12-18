@@ -7,7 +7,14 @@ import {
   isValid,
 } from "date-fns";
 
-import type { Conversation, ConversationMember, Message, Profile, ReactionSummary } from "@/lib/types";
+import type {
+  CallOutcome,
+  Conversation,
+  ConversationMember,
+  Message,
+  Profile,
+  ReactionSummary,
+} from "@/lib/types";
 
 export function cn(...classes: Array<string | false | null | undefined>): string {
   return classes.filter(Boolean).join(" ");
@@ -134,6 +141,10 @@ type MessageLike = Pick<
 > & {
   sender: Message["sender"];
   reply?: Message["reply"];
+  kind?: Message["kind"];
+  call_video?: boolean | null;
+  call_outcome?: CallOutcome | null;
+  call_duration_seconds?: number | null;
 };
 
 /**
@@ -170,6 +181,10 @@ export function normalizeMessage(raw: MessageLike): Message {
           sender: replySender,
         }
       : null,
+    kind: raw.kind === "call" ? "call" : "text",
+    call_video: raw.call_video ?? null,
+    call_outcome: raw.call_outcome ?? null,
+    call_duration_seconds: raw.call_duration_seconds ?? null,
   };
 }
 

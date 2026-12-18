@@ -1,4 +1,4 @@
-const CACHE_NAME = "connectly-shell-v3";
+const CACHE_NAME = "connectly-shell-v4";
 const OFFLINE_URL = "/offline";
 const PRECACHE = [OFFLINE_URL, "/icons/icon-192.png", "/icons/icon-512.png"];
 
@@ -72,7 +72,7 @@ self.addEventListener("fetch", (event) => {
   }
 });
 
-// Web Push: incoming call while the app is closed or in the background.
+// Web Push: incoming calls, new messages, and the test alert.
 self.addEventListener("push", (event) => {
   let data = {};
   try {
@@ -80,31 +80,58 @@ self.addEventListener("push", (event) => {
   } catch {
     data = {};
   }
-  if (!data || data.type !== "call") return;
+  if (!data || typeof data !== "object") data = {};
 
-  const title = data.title || "Incoming call on Connectly";
-  // A new tag on each repeated push makes the phone alert again like a ring.
-  const tag = data.seq
-    ? `call-${data.callId || "x"}-${data.seq}`
-    : `call-${data.callId || Date.now()}`;
-  const options = {
-    body: data.body || "Tap to open Connectly",
-    icon: "/icons/icon-192.png",
-    badge: "/icons/icon-192.png",
-    tag,
-    renotify: true,
-    silent: false,
-    requireInteraction: true,
-    vibrate: [400, 250, 400, 250, 400],
-    data: { url: data.url || "/chat" },
-  };
+  const type = data.type || "alert";
+  const url = data.url || "/chat";
+  const icon = "/icons/icon-192.png";
+  let title = data.title || "Connectly";
+  let options;
+
+  if (type === "call") {
+    if (!title || title === "Connectly") title = "Incoming call on Connectly";
+    // A new tag on each repeated push makes the phone alert again like a ring.
+    const tag = data.seq
+      ? `call-${data.callId || "x"}-${data.seq}`
+      : `call-${data.callId || Date.now()}`;
+    options = {
+      body: data.body || "Tap to open Connectly",
+      icon,
+      badge: icon,
+      tag,
+      renotify: true,
+      silent: false,
+      requireInteraction: true,
+      vibrate: [400, 250, 400, 250, 400],
+      data: { url, kind: "call" },
+    };
+  } else if (type === "message") {
+    options = {
+      body: data.body || "New message",
+      icon,
+      badge: icon,
+      tag: `message-${data.conversationId || "x"}`,
+      renotify: false,
+      data: { url, kind: "message" },
+    };
+  } else {
+    options = {
+      body: data.body || "You have a new alert.",
+      icon,
+      badge: icon,
+      tag: `connectly-${data.seq || Date.now()}`,
+      data: { url, kind: type },
+    };
+  }
 
   event.waitUntil(self.registration.showNotification(title, options));
 });
 
 self.addEventListener("notificationclick", (event) => {
   event.notification.close();
-  const url = (event.notification.data && event.notification.data.url) || "/chat";
+  const info = event.notification.data || {};
+  const url = info.url || "/chat";
+  const kind = info.kind || "call";
 
   event.waitUntil(
     (async () => {
@@ -127,7 +154,10 @@ self.addEventListener("notificationclick", (event) => {
             // Focus can fail if the window is on another screen.
           }
           try {
-            client.postMessage({ type: "connectly:open-call", url });
+            client.postMessage({
+              type: kind === "message" ? "connectly:open-chat" : "connectly:open-call",
+              url,
+            });
           } catch {
             // Fall back to opening a new window below if messaging fails.
           }

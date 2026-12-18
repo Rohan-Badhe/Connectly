@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import type { RealtimeChannel } from "@supabase/supabase-js";
 import { toast } from "sonner";
 
+import { logCall } from "@/lib/data";
 import { closeCallNotification, showIncomingCallNotification } from "@/lib/push";
 import { ringtone, unlockRingtone } from "@/lib/ringtone";
 import { createClient } from "@/lib/supabase/client";
@@ -189,6 +190,15 @@ export function useCall(currentUser: Profile | null, enabled = true) {
   const disconnectTimerRef = useRef<number | null>(null);
   const facingRef = useRef<"user" | "environment">("user");
   const pendingInviteIdRef = useRef<string | null>(null);
+  // Caller-side info for one call history row when the call ends.
+  const outgoingLogRef = useRef<{
+    callId: string;
+    conversationId: string;
+    video: boolean;
+    answered: boolean;
+    acceptedAt: number | null;
+    declined: boolean;
+  } | null>(null);
   const handleSignalRef = useRef<(signal: SignalPayload) => void>(() => undefined);
   const receiveInviteRef = useRef<(invite: InvitePayload, restored?: boolean) => void>(
     () => undefined,
@@ -282,9 +292,26 @@ export function useCall(currentUser: Profile | null, enabled = true) {
   function endSession(signalType?: SignalType) {
     clearRingTimer();
     stopPushRepeat();
-    const endingId = callRef.current?.callId;
+    const ending = callRef.current;
+    const endingId = ending?.callId;
     if (endingId) void closeCallNotification(endingId);
     if (signalType) sendSignal({ type: signalType });
+
+    // The caller writes one call history row so both people see the same entry.
+    const log = outgoingLogRef.current;
+    if (ending && log && log.callId === ending.callId && ending.direction === "outgoing") {
+      outgoingLogRef.current = null;
+      const outcome = log.answered ? "answered" : log.declined ? "declined" : "canceled";
+      const durationSeconds = log.answered
+        ? Math.max(0, Math.round((Date.now() - (log.acceptedAt ?? Date.now())) / 1000))
+        : 0;
+      void logCall({
+        conversationId: log.conversationId,
+        outcome,
+        video: log.video,
+        durationSeconds,
+      }).catch(() => undefined);
+    }
 
     const channel = channelRef.current;
     channelRef.current = null;
@@ -422,6 +449,10 @@ export function useCall(currentUser: Profile | null, enabled = true) {
         case "accept": {
           if (state.direction !== "outgoing" || state.status !== "outgoing") return;
           clearRingTimer();
+          if (outgoingLogRef.current?.callId === state.callId) {
+            outgoingLogRef.current.answered = true;
+            outgoingLogRef.current.acceptedAt = Date.now();
+          }
           patch({ status: "connecting" });
           const pc = createPeerConnection();
           const offer = await pc.createOffer();
@@ -434,6 +465,9 @@ export function useCall(currentUser: Profile | null, enabled = true) {
         }
         case "decline": {
           if (state.direction === "outgoing" && state.status === "outgoing") {
+            if (outgoingLogRef.current?.callId === state.callId) {
+              outgoingLogRef.current.declined = true;
+            }
             toast.info(`${firstName(state.peer.name)} declined the call.`);
             endSession();
           }
@@ -548,16 +582,16 @@ export function useCall(currentUser: Profile | null, enabled = true) {
       } catch {
         // Vibration is not supported on this device.
       }
-      if (document.visibilityState === "hidden" || !document.hasFocus()) {
-        void showIncomingCallNotification({
-          callId: invite.callId,
-          conversationId: invite.conversationId,
-          fromUserId: invite.fromUserId,
-          fromName: invite.fromName || "Someone",
-          fromAvatarUrl: invite.fromAvatarUrl ?? null,
-          video: Boolean(invite.video),
-        });
-      }
+      // Show a system notification even when the app is open, so the phone
+      // alerts with its own sound and vibration.
+      void showIncomingCallNotification({
+        callId: invite.callId,
+        conversationId: invite.conversationId,
+        fromUserId: invite.fromUserId,
+        fromName: invite.fromName || "Someone",
+        fromAvatarUrl: invite.fromAvatarUrl ?? null,
+        video: Boolean(invite.video),
+      });
     }
 
     const callId = invite.callId;
@@ -658,6 +692,7 @@ export function useCall(currentUser: Profile | null, enabled = true) {
   useEffect(() => {
     return () => {
       ringtone.stop();
+      outgoingLogRef.current = null;
       if (ringTimerRef.current) window.clearTimeout(ringTimerRef.current);
       if (pushRepeatRef.current) window.clearInterval(pushRepeatRef.current);
       if (disconnectTimerRef.current) window.clearTimeout(disconnectTimerRef.current);
@@ -767,6 +802,16 @@ export function useCall(currentUser: Profile | null, enabled = true) {
       }
       return;
     }
+
+    // Start the history record only once the call is really sent.
+    outgoingLogRef.current = {
+      callId,
+      conversationId,
+      video,
+      answered: false,
+      acceptedAt: null,
+      declined: false,
+    };
 
     try {
       await inviteChannel.send({

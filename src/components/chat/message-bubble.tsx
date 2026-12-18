@@ -8,9 +8,12 @@ import {
   FileText,
   ImageIcon,
   Pencil,
+  Phone,
+  PhoneMissed,
   Reply,
   SmilePlus,
   Trash2,
+  Video,
 } from "lucide-react";
 
 import { Avatar } from "@/components/ui/avatar";
@@ -241,6 +244,45 @@ export function MessageBubble({
   const fileAttachments = message.attachments.filter(
     (attachment) => !isImageMime(attachment.mime_type),
   );
+
+  if (message.kind === "call") {
+    const outcome = message.call_outcome ?? "missed";
+    const video = Boolean(message.call_video);
+    const answered = outcome === "answered";
+    const seconds = Math.max(0, message.call_duration_seconds ?? 0);
+    const duration = `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
+    let label: string;
+    if (answered) {
+      label = `${video ? "Video call" : "Voice call"} · ${duration}`;
+    } else if (outcome === "declined") {
+      label = isOwn ? "Call declined" : "Declined call";
+    } else if (outcome === "canceled") {
+      label = isOwn ? "Call canceled" : "Missed call";
+    } else {
+      label = isOwn ? "No answer" : "Missed call";
+    }
+    const Icon = !answered ? PhoneMissed : video ? Video : Phone;
+
+    return (
+      <div
+        id={`message-${message.id}`}
+        className={cn("flex w-full justify-center pt-3.5", highlighted && "rounded-2xl")}
+      >
+        <div
+          className={cn(
+            "inline-flex items-center gap-2 rounded-full border border-ink/[0.06] bg-card/90 px-3.5 py-1.5 text-[12px] font-medium text-ink/60 shadow-[0_2px_8px_-4px_rgba(23,20,47,0.12)]",
+            !answered && outcome !== "missed" && "text-ink/50",
+            highlighted && "ring-4 ring-brand/35 ring-offset-2 ring-offset-canvas",
+          )}
+        >
+          <Icon size={13} className={answered ? "text-brand" : "text-ink/40"} />
+          <span>{label}</span>
+          <span className="text-ink/30">·</span>
+          <span className="tabular-nums text-ink/35">{formatClock(message.created_at)}</span>
+        </div>
+      </div>
+    );
+  }
 
   function startEditing() {
     setDraft(message.body);

@@ -56,6 +56,17 @@ export async function ensureServiceWorker(): Promise<ServiceWorkerRegistration |
   }
 }
 
+function usesServerKey(subscription: PushSubscription, key: Uint8Array<ArrayBuffer>): boolean {
+  const current = subscription.options?.applicationServerKey;
+  if (!current) return false;
+  const bytes = new Uint8Array(current);
+  if (bytes.length !== key.length) return false;
+  for (let i = 0; i < key.length; i += 1) {
+    if (bytes[i] !== key[i]) return false;
+  }
+  return true;
+}
+
 export async function getCallNotificationState(): Promise<CallNotificationState> {
   if (!pushSupported()) return "unsupported";
   if (!hasPushConfig()) return "unconfigured";
@@ -64,9 +75,70 @@ export async function getCallNotificationState(): Promise<CallNotificationState>
   try {
     const registration = await navigator.serviceWorker.getRegistration("/");
     const subscription = await registration?.pushManager.getSubscription();
-    return subscription ? "on" : "off";
+    if (!subscription) return "off";
+    const key = getVapidPublicKey();
+    if (key && !usesServerKey(subscription, urlBase64ToUint8Array(key))) return "off";
+    return "on";
   } catch {
     return "off";
+  }
+}
+
+async function saveSubscription(
+  subscription: PushSubscription,
+): Promise<{ ok: boolean; message?: string }> {
+  const json = subscription.toJSON();
+  if (!json.endpoint || !json.keys?.p256dh || !json.keys?.auth) {
+    return { ok: false, message: "Could not create a push subscription." };
+  }
+  const supabase = createClient();
+  const { error } = await supabase.rpc("save_push_subscription", {
+    p_endpoint: json.endpoint,
+    p_p256dh: json.keys.p256dh,
+    p_auth_key: json.keys.auth,
+    p_user_agent: navigator.userAgent.slice(0, 300),
+  });
+  if (error) {
+    const missing =
+      error.code === "PGRST202" || error.message.toLowerCase().includes("save_push_subscription");
+    return {
+      ok: false,
+      message: missing
+        ? "Run the latest Supabase SQL migration to turn on notifications."
+        : "Could not save this device. Please try again.",
+    };
+  }
+  return { ok: true };
+}
+
+/**
+ * Keep this device subscribed while notification permission is granted.
+ * Runs when the app opens, so a lost or expired subscription repairs itself.
+ */
+export async function syncPushSubscription(): Promise<void> {
+  if (!pushSupported() || !hasPushConfig()) return;
+  if (Notification.permission !== "granted") return;
+  try {
+    const key = getVapidPublicKey();
+    if (!key) return;
+    const keyBytes = urlBase64ToUint8Array(key);
+    const registration = await ensureServiceWorker();
+    if (!registration) return;
+
+    let subscription = await registration.pushManager.getSubscription();
+    if (subscription && !usesServerKey(subscription, keyBytes)) {
+      await subscription.unsubscribe().catch(() => false);
+      subscription = null;
+    }
+    if (!subscription) {
+      subscription = await registration.pushManager.subscribe({
+        userVisibleOnly: true,
+        applicationServerKey: keyBytes,
+      });
+    }
+    await saveSubscription(subscription);
+  } catch {
+    // The user can still turn notifications on from Profile settings.
   }
 }
 
@@ -98,36 +170,20 @@ export async function enableCallNotifications(): Promise<{ ok: boolean; message?
   }
 
   try {
-    const existing = await registration.pushManager.getSubscription();
+    const keyBytes = urlBase64ToUint8Array(key);
+    let existing = await registration.pushManager.getSubscription();
+    // An old subscription made with a different server key can never receive pushes.
+    if (existing && !usesServerKey(existing, keyBytes)) {
+      await existing.unsubscribe().catch(() => false);
+      existing = null;
+    }
     const subscription =
       existing ??
       (await registration.pushManager.subscribe({
         userVisibleOnly: true,
-        applicationServerKey: urlBase64ToUint8Array(key),
+        applicationServerKey: keyBytes,
       }));
-    const json = subscription.toJSON();
-    if (!json.endpoint || !json.keys?.p256dh || !json.keys?.auth) {
-      return { ok: false, message: "Could not create a push subscription." };
-    }
-
-    const supabase = createClient();
-    const { error } = await supabase.rpc("save_push_subscription", {
-      p_endpoint: json.endpoint,
-      p_p256dh: json.keys.p256dh,
-      p_auth_key: json.keys.auth,
-      p_user_agent: navigator.userAgent.slice(0, 300),
-    });
-    if (error) {
-      const missing =
-        error.code === "PGRST202" || error.message.toLowerCase().includes("save_push_subscription");
-      return {
-        ok: false,
-        message: missing
-          ? "Run the latest Supabase SQL migration to turn on call notifications."
-          : "Could not save this device. Please try again.",
-      };
-    }
-    return { ok: true };
+    return await saveSubscription(subscription);
   } catch {
     return {
       ok: false,
@@ -185,7 +241,7 @@ export async function showIncomingCallNotification(data: CallNotificationPayload
         renotify: true,
         requireInteraction: true,
         vibrate: [140, 90, 140],
-        data: { url },
+        data: { url, kind: "call" },
       } as NotificationOptions;
       await registration.showNotification(title, options);
       return;
@@ -219,5 +275,65 @@ export async function closeCallNotification(callId: string): Promise<void> {
       .forEach((notification) => notification.close());
   } catch {
     // Notifications may not be supported here.
+  }
+}
+
+/** Ask the server to push a new message alert to the other members' devices. */
+export async function sendMessagePush(messageId: string): Promise<void> {
+  try {
+    const supabase = createClient();
+    const { data } = await supabase.auth.getSession();
+    const token = data.session?.access_token;
+    if (!token) return;
+    await fetch("/api/push/message", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({ messageId }),
+      keepalive: true,
+    });
+  } catch {
+    // Realtime still delivers the message to open tabs.
+  }
+}
+
+/** Send a test push to this account's saved devices and explain the result. */
+export async function sendTestNotification(): Promise<{ ok: boolean; message: string }> {
+  try {
+    const supabase = createClient();
+    const { data } = await supabase.auth.getSession();
+    const token = data.session?.access_token;
+    if (!token) return { ok: false, message: "Sign in again to test notifications." };
+    const response = await fetch("/api/push/test", {
+      method: "POST",
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    const body = (await response.json().catch(() => ({}))) as {
+      sent?: number;
+      failed?: number;
+      targets?: number;
+      detail?: string;
+      error?: string;
+    };
+    if (!response.ok) {
+      return { ok: false, message: body.detail || body.error || "The test failed. Try again." };
+    }
+    if ((body.targets ?? 0) === 0) {
+      return {
+        ok: false,
+        message: "This device is not saved yet. Turn notifications off and on again.",
+      };
+    }
+    if ((body.sent ?? 0) > 0) {
+      return { ok: true, message: "Test notification sent. Check your notification bar." };
+    }
+    return {
+      ok: false,
+      message: body.detail || "The push service did not accept the message.",
+    };
+  } catch {
+    return { ok: false, message: "Could not reach the server. Check your connection." };
   }
 }

@@ -26,6 +26,7 @@ import {
   isUnlockedThisSession,
   markUnlocked,
 } from "@/lib/app-lock";
+import { syncPushSubscription } from "@/lib/push";
 import { createClient } from "@/lib/supabase/client";
 import type { Conversation, MessagePreview, Profile } from "@/lib/types";
 import { useCall } from "@/lib/use-call";
@@ -59,8 +60,26 @@ export function ChatApp() {
   const [signingOut, setSigningOut] = useState(false);
   const [locked, setLocked] = useState(false);
 
+  const [pendingOpenId, setPendingOpenId] = useState<string | null>(() => {
+    if (typeof window === "undefined") return null;
+    const params = new URLSearchParams(window.location.search);
+    // Call links carry conv too. useCall reads and clears the whole query first.
+    if (params.get("call")) return null;
+    const conv = params.get("conv");
+    if (!conv) return null;
+    params.delete("conv");
+    const query = params.toString();
+    window.history.replaceState(
+      null,
+      "",
+      window.location.pathname + (query ? `?${query}` : ""),
+    );
+    return conv;
+  });
+
   const activeIdRef = useRef<string | null>(null);
   const conversationRequestRef = useRef(0);
+  const convRefreshTriedRef = useRef(false);
 
   const call = useCall(profile, Boolean(profile) && !locked && !profileLoading);
 
@@ -318,6 +337,60 @@ export function ChatApp() {
       ),
     );
   }, []);
+
+  // Keep this phone subscribed to push alerts while permission is granted.
+  useEffect(() => {
+    if (!userId) return;
+    void syncPushSubscription();
+  }, [userId]);
+
+  // Open a chat from a message notification (?conv=...) or from the service worker.
+  useEffect(() => {
+    if (!userId) return;
+
+    function handleServiceWorkerMessage(event: MessageEvent) {
+      const data = event.data as { type?: string; url?: string } | null;
+      if (!data || data.type !== "connectly:open-chat" || typeof data.url !== "string") {
+        return;
+      }
+      try {
+        const url = new URL(data.url, window.location.origin);
+        const conv = url.searchParams.get("conv");
+        if (conv) setPendingOpenId(conv);
+      } catch {
+        // Ignore a malformed notification URL.
+      }
+    }
+    if ("serviceWorker" in navigator) {
+      navigator.serviceWorker.addEventListener("message", handleServiceWorkerMessage);
+    }
+    return () => {
+      if ("serviceWorker" in navigator) {
+        navigator.serviceWorker.removeEventListener("message", handleServiceWorkerMessage);
+      }
+    };
+  }, [userId]);
+
+  useEffect(() => {
+    if (!pendingOpenId || conversationsLoading) return;
+    const target = pendingOpenId;
+    if (!conversations.some((conversation) => conversation.id === target)) {
+      if (!convRefreshTriedRef.current) {
+        convRefreshTriedRef.current = true;
+        void refreshConversations();
+        return;
+      }
+      convRefreshTriedRef.current = false;
+      const clearTimer = window.setTimeout(() => setPendingOpenId(null), 0);
+      return () => window.clearTimeout(clearTimer);
+    }
+    convRefreshTriedRef.current = false;
+    const openTimer = window.setTimeout(() => {
+      handleSelect(target);
+      setPendingOpenId(null);
+    }, 0);
+    return () => window.clearTimeout(openTimer);
+  }, [pendingOpenId, conversations, conversationsLoading, handleSelect, refreshConversations]);
 
   const handleBack = useCallback(() => {
     activeIdRef.current = null;

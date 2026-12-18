@@ -6,6 +6,7 @@ import {
   PROFILE_COLUMNS,
 } from "@/lib/constants";
 import type {
+  CallLogPayload,
   Conversation,
   ConversationKind,
   ConversationMember,
@@ -21,6 +22,10 @@ const MESSAGE_SELECT = `
   conversation_id,
   sender_id,
   body,
+  kind,
+  call_video,
+  call_outcome,
+  call_duration_seconds,
   reply_to_id,
   client_id,
   created_at,
@@ -307,6 +312,17 @@ export async function sendMessage(payload: {
 
   if (error) throw error;
   return data as string;
+}
+
+export async function logCall(payload: CallLogPayload): Promise<void> {
+  const supabase = createClient();
+  const { error } = await supabase.rpc("log_call", {
+    p_conversation_id: payload.conversationId,
+    p_outcome: payload.outcome,
+    p_video: payload.video,
+    p_duration_seconds: payload.durationSeconds,
+  });
+  if (error) throw error;
 }
 
 export async function editMessage(messageId: string, body: string): Promise<void> {

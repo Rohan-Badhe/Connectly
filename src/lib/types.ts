@@ -48,6 +48,9 @@ export type ReplyPreview = {
   sender: Pick<Profile, "id" | "display_name" | "username"> | null;
 };
 
+export type MessageKind = "text" | "call";
+export type CallOutcome = "answered" | "missed" | "declined" | "canceled";
+
 export type Message = {
   id: string;
   conversation_id: string;
@@ -62,6 +65,10 @@ export type Message = {
   attachments: Attachment[];
   reactions: Reaction[];
   reply: ReplyPreview | null;
+  kind: MessageKind;
+  call_video: boolean | null;
+  call_outcome: CallOutcome | null;
+  call_duration_seconds: number | null;
   /** UI-only flags for optimistic messages. */
   pending?: boolean;
   failed?: boolean;
@@ -87,6 +94,13 @@ export type Conversation = {
   lastMessage: MessagePreview | null;
   unreadCount: number;
   members: ConversationMember[];
+};
+
+export type CallLogPayload = {
+  conversationId: string;
+  outcome: CallOutcome;
+  video: boolean;
+  durationSeconds: number;
 };
 
 export type UploadedAttachment = {

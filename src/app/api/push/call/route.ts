@@ -121,6 +121,7 @@ export async function POST(request: Request) {
   setVapidDetails(subject, publicKey, privateKey);
 
   let sent = 0;
+  let failed = 0;
   await Promise.all(
     rows.map(async (row) => {
       try {
@@ -133,11 +134,17 @@ export async function POST(request: Request) {
           { TTL: 40, urgency: "high" },
         );
         sent += 1;
-      } catch {
+      } catch (caught) {
         // Expired or blocked subscriptions are skipped. Realtime still rings open tabs.
+        failed += 1;
+        const status =
+          typeof caught === "object" && caught !== null && "statusCode" in caught
+            ? Number((caught as { statusCode: unknown }).statusCode) || 0
+            : 0;
+        console.error("Call push failed:", status, (caught as Error)?.message);
       }
     }),
   );
 
-  return NextResponse.json({ sent });
+  return NextResponse.json({ sent, failed });
 }
