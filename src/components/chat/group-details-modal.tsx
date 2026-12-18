@@ -11,8 +11,8 @@ import { inputClass } from "@/components/ui/styles";
 import {
   addConversationMembers,
   errorMessage,
-  getProfiles,
   leaveConversation,
+  searchProfiles,
 } from "@/lib/data";
 import type { Conversation, ConversationMember, Profile } from "@/lib/types";
 import { cn } from "@/lib/utils";
@@ -34,50 +34,68 @@ export function GroupDetailsModal({
   onRefresh: () => Promise<void>;
   onLeft: () => void;
 }) {
-  const [profiles, setProfiles] = useState<Profile[]>([]);
-  const [loadingPeople, setLoadingPeople] = useState(true);
+  const [results, setResults] = useState<Profile[]>([]);
+  const [searching, setSearching] = useState(false);
+  const [searched, setSearched] = useState(false);
   const [query, setQuery] = useState("");
-  const [selectedIds, setSelectedIds] = useState<string[]>([]);
+  const [selectedPeople, setSelectedPeople] = useState<Profile[]>([]);
   const [adding, setAdding] = useState(false);
   const [leaving, setLeaving] = useState(false);
   const [confirmLeave, setConfirmLeave] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   const memberIds = useMemo(() => new Set(members.map((member) => member.user_id)), [members]);
+  const term = query.trim().replace(/^@+/, "");
+  const selectedIds = selectedPeople.map((person) => person.id);
 
+  const candidates = useMemo(
+    () => results.filter((person) => !memberIds.has(person.id)),
+    [results, memberIds],
+  );
+
+  // Search by username on the server after a short pause in typing.
   useEffect(() => {
     let cancelled = false;
-    async function load() {
-      try {
-        const list = await getProfiles(currentUserId);
-        if (!cancelled) setProfiles(list);
-      } catch {
-        // The member list still works if the directory request fails.
-      } finally {
-        if (!cancelled) setLoadingPeople(false);
-      }
+
+    if (term.length < 3) {
+      const reset = window.setTimeout(() => {
+        setResults([]);
+        setSearching(false);
+        setSearched(false);
+      }, 0);
+      return () => window.clearTimeout(reset);
     }
-    void load();
+
+    const timer = window.setTimeout(() => {
+      setSearching(true);
+      searchProfiles(term)
+        .then((list) => {
+          if (cancelled) return;
+          setResults(list);
+          setSearched(true);
+        })
+        .catch((caught) => {
+          if (cancelled) return;
+          setResults([]);
+          setSearched(false);
+          setError(errorMessage(caught, "Could not search people. Please try again."));
+        })
+        .finally(() => {
+          if (!cancelled) setSearching(false);
+        });
+    }, 250);
+
     return () => {
       cancelled = true;
+      window.clearTimeout(timer);
     };
-  }, [currentUserId]);
+  }, [term]);
 
-  const candidates = useMemo(() => {
-    const term = query.trim().toLowerCase().replace(/^@/, "");
-    return profiles.filter((person) => {
-      if (memberIds.has(person.id)) return false;
-      if (!term) return true;
-      return (
-        person.display_name.toLowerCase().includes(term) ||
-        person.username.toLowerCase().includes(term)
-      );
-    });
-  }, [profiles, memberIds, query]);
-
-  function toggle(id: string) {
-    setSelectedIds((current) =>
-      current.includes(id) ? current.filter((item) => item !== id) : [...current, id],
+  function toggle(person: Profile) {
+    setSelectedPeople((current) =>
+      current.some((item) => item.id === person.id)
+        ? current.filter((item) => item.id !== person.id)
+        : [...current, person],
     );
   }
 
@@ -89,7 +107,8 @@ export function GroupDetailsModal({
       await addConversationMembers(conversation.id, selectedIds);
       await onRefresh();
       toast.success(selectedIds.length === 1 ? "Person added to the group" : "People added to the group");
-      setSelectedIds([]);
+      setSelectedPeople([]);
+      setQuery("");
     } catch (caught) {
       setError(errorMessage(caught, "Could not add those people."));
     } finally {
@@ -196,49 +215,50 @@ export function GroupDetailsModal({
               type="search"
               value={query}
               onChange={(event) => setQuery(event.target.value)}
-              placeholder="Search people by name or username"
-              aria-label="Search people to add"
+              placeholder="Search by @username"
+              aria-label="Search people by username to add"
               className={`${inputClass} h-11 pl-10 text-sm`}
             />
           </div>
+          <p className="mt-2 text-[11.5px] leading-relaxed text-ink/45">
+            Type at least 3 letters of a @username. There is no public list of users.
+          </p>
 
-          {selectedIds.length > 0 && (
+          {selectedPeople.length > 0 && (
             <div className="mt-3 flex flex-wrap gap-1.5">
-              {selectedIds.map((id) => {
-                const person = profiles.find((item) => item.id === id);
-                if (!person) return null;
-                return (
-                  <button
-                    key={id}
-                    type="button"
-                    onClick={() => toggle(id)}
-                    className="inline-flex items-center gap-1.5 rounded-full bg-brand/10 py-1 pl-2.5 pr-2 text-xs font-semibold text-brand-strong transition hover:bg-brand/15"
-                    aria-label={`Remove ${person.display_name}`}
-                  >
-                    {person.display_name} <span className="text-base leading-none">×</span>
-                  </button>
-                );
-              })}
+              {selectedPeople.map((person) => (
+                <button
+                  key={person.id}
+                  type="button"
+                  onClick={() => toggle(person)}
+                  className="inline-flex items-center gap-1.5 rounded-full bg-brand/10 py-1 pl-2.5 pr-2 text-xs font-semibold text-brand-strong transition hover:bg-brand/15"
+                  aria-label={`Remove ${person.display_name}`}
+                >
+                  {person.display_name} <span className="text-base leading-none">×</span>
+                </button>
+              ))}
             </div>
           )}
 
           <div className="mt-2 max-h-[190px] overflow-y-auto thin-scrollbar">
-            {loadingPeople ? (
-              <div className="space-y-2 py-2" aria-label="Loading people">
-                {Array.from({ length: 3 }).map((_, index) => (
+            {searching && candidates.length === 0 ? (
+              <div className="space-y-2 py-2" aria-label="Searching people">
+                {Array.from({ length: 2 }).map((_, index) => (
                   <div key={index} className="flex items-center gap-3 p-2">
                     <div className="size-8 rounded-full skeleton-shimmer" />
                     <div className="h-3 w-1/3 rounded-full skeleton-shimmer" />
                   </div>
                 ))}
               </div>
-            ) : candidates.length === 0 ? (
+            ) : term.length < 3 ? (
               <p className="px-2 py-5 text-center text-[13px] leading-relaxed text-ink/45">
-                {profiles.length === 0 || profiles.every((person) => memberIds.has(person.id))
-                  ? "Everyone in the directory is already in this group."
-                  : "No one matches that search."}
+                Find someone by their @username to add them to this group.
               </p>
-            ) : (
+            ) : searched && candidates.length === 0 ? (
+              <p className="px-2 py-5 text-center text-[13px] leading-relaxed text-ink/45">
+                No one new matches that username.
+              </p>
+            ) : candidates.length === 0 ? null : (
               <ul className="space-y-0.5 py-1">
                 {candidates.map((person) => {
                   const selected = selectedIds.includes(person.id);
@@ -246,7 +266,7 @@ export function GroupDetailsModal({
                     <li key={person.id}>
                       <button
                         type="button"
-                        onClick={() => toggle(person.id)}
+                        onClick={() => toggle(person)}
                         aria-pressed={selected}
                         className={cn(
                           "flex w-full items-center gap-3 rounded-2xl px-2 py-2 text-left transition focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-brand/20",

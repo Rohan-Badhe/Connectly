@@ -129,18 +129,26 @@ export async function getCurrentProfile(userId: string): Promise<Profile | null>
   return (data as Profile | null) ?? null;
 }
 
-export async function getProfiles(excludeUserId?: string): Promise<Profile[]> {
+/**
+ * Find people by username. There is no public list of users.
+ * The server needs at least 3 characters and returns at most 8 matches.
+ */
+export async function searchProfiles(query: string): Promise<Profile[]> {
+  const cleaned = query.trim().replace(/^@+/, "").toLowerCase();
+  if (cleaned.length < 3) return [];
+
   const supabase = createClient();
-  let query = supabase
-    .from("profiles")
-    .select(PROFILE_COLUMNS)
-    .order("display_name", { ascending: true })
-    .limit(200);
-
-  if (excludeUserId) query = query.neq("id", excludeUserId);
-
-  const { data, error } = await query;
-  if (error) throw error;
+  const { data, error } = await supabase.rpc("search_users", { p_query: cleaned });
+  if (error) {
+    const missing =
+      error.code === "PGRST202" || error.message.toLowerCase().includes("search_users");
+    if (missing) {
+      throw new Error(
+        "User search needs the latest Supabase SQL migration. Run it, then try again.",
+      );
+    }
+    throw error;
+  }
   return (data ?? []) as Profile[];
 }
 

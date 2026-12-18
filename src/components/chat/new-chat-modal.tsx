@@ -8,7 +8,7 @@ import { FormAlert } from "@/components/auth/form-alert";
 import { Avatar } from "@/components/ui/avatar";
 import { Modal } from "@/components/ui/modal";
 import { fieldLabelClass, inputClass, primaryButtonClass } from "@/components/ui/styles";
-import { createDirectConversation, createGroupConversation, errorMessage, getProfiles } from "@/lib/data";
+import { createDirectConversation, createGroupConversation, errorMessage, searchProfiles } from "@/lib/data";
 import type { Profile } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
@@ -24,49 +24,68 @@ export function NewChatModal({
   onCreated: (conversationId: string) => void | Promise<void>;
 }) {
   const [mode, setMode] = useState<"direct" | "group">("direct");
-  const [profiles, setProfiles] = useState<Profile[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [loadError, setLoadError] = useState<string | null>(null);
+  const [results, setResults] = useState<Profile[]>([]);
+  const [searching, setSearching] = useState(false);
+  const [searched, setSearched] = useState(false);
+  const [searchError, setSearchError] = useState<string | null>(null);
   const [query, setQuery] = useState("");
   const [groupTitle, setGroupTitle] = useState("");
-  const [selectedIds, setSelectedIds] = useState<string[]>([]);
+  const [selectedPeople, setSelectedPeople] = useState<Profile[]>([]);
   const [pendingId, setPendingId] = useState<string | null>(null);
   const [creating, setCreating] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
+  const term = query.trim().replace(/^@+/, "");
+  const selectedIds = selectedPeople.map((person) => person.id);
+
+  // Find people by username on the server after a short pause in typing.
+  // There is no public user list: an empty query returns nothing.
   useEffect(() => {
     let cancelled = false;
 
-    async function load() {
-      try {
-        const list = await getProfiles(currentUser.id);
-        if (!cancelled) setProfiles(list);
-      } catch (caught) {
-        if (!cancelled) setLoadError(errorMessage(caught, "Could not load people. Please try again."));
-      } finally {
-        if (!cancelled) setLoading(false);
-      }
+    if (term.length < 3) {
+      const reset = window.setTimeout(() => {
+        setResults([]);
+        setSearching(false);
+        setSearched(false);
+        setSearchError(null);
+      }, 0);
+      return () => window.clearTimeout(reset);
     }
 
-    void load();
+    const timer = window.setTimeout(() => {
+      setSearching(true);
+      setSearchError(null);
+      searchProfiles(term)
+        .then((list) => {
+          if (cancelled) return;
+          setResults(list.filter((person) => person.id !== currentUser.id));
+          setSearched(true);
+        })
+        .catch((caught) => {
+          if (cancelled) return;
+          setResults([]);
+          setSearched(false);
+          setSearchError(errorMessage(caught, "Could not search people. Please try again."));
+        })
+        .finally(() => {
+          if (!cancelled) setSearching(false);
+        });
+    }, 250);
+
     return () => {
       cancelled = true;
+      window.clearTimeout(timer);
     };
-  }, [currentUser.id]);
+  }, [term, currentUser.id]);
 
-  const filtered = useMemo(() => {
-    const term = query.trim().toLowerCase().replace(/^@/, "");
-    if (!term) return profiles;
-    return profiles.filter(
-      (person) =>
-        person.display_name.toLowerCase().includes(term) ||
-        person.username.toLowerCase().includes(term),
-    );
-  }, [profiles, query]);
+  const filtered = useMemo(() => results, [results]);
 
-  function toggleSelected(userId: string) {
-    setSelectedIds((current) =>
-      current.includes(userId) ? current.filter((id) => id !== userId) : [...current, userId],
+  function toggleSelected(person: Profile) {
+    setSelectedPeople((current) =>
+      current.some((item) => item.id === person.id)
+        ? current.filter((item) => item.id !== person.id)
+        : [...current, person],
     );
   }
 
@@ -116,7 +135,7 @@ export function NewChatModal({
         if (!busy) onClose();
       }}
       title="New conversation"
-      description="Start a direct chat or gather a few people into a group."
+      description="Find someone by username for a direct chat, or gather a few people into a group."
       size="md"
     >
       <div className="grid grid-cols-2 gap-1 rounded-2xl bg-paper p-1">
@@ -180,37 +199,47 @@ export function NewChatModal({
           type="search"
           value={query}
           onChange={(event) => setQuery(event.target.value)}
-          placeholder="Search by name or @username"
-          aria-label="Search people"
+          placeholder="Search by @username"
+          aria-label="Search people by username"
           className={`${inputClass} pl-10`}
           autoFocus
         />
       </div>
+      <p className="mt-2 text-[11.5px] leading-relaxed text-ink/45">
+        Type at least 3 letters of a @username. There is no public list of users, so you only see
+        people you search for.
+      </p>
 
-      {mode === "group" && selectedIds.length > 0 && (
+      {mode === "group" && selectedPeople.length > 0 && (
         <div className="mt-3 flex flex-wrap gap-1.5">
-          {selectedIds.map((id) => {
-            const person = profiles.find((item) => item.id === id);
-            if (!person) return null;
-            return (
-              <button
-                key={id}
-                type="button"
-                onClick={() => toggleSelected(id)}
-                className="inline-flex items-center gap-1.5 rounded-full bg-brand/10 py-1 pl-2.5 pr-2 text-xs font-semibold text-brand-strong transition hover:bg-brand/15"
-                aria-label={`Remove ${person.display_name} from group`}
-              >
-                {person.display_name} <span className="text-base leading-none">×</span>
-              </button>
-            );
-          })}
+          {selectedPeople.map((person) => (
+            <button
+              key={person.id}
+              type="button"
+              onClick={() => toggleSelected(person)}
+              className="inline-flex items-center gap-1.5 rounded-full bg-brand/10 py-1 pl-2.5 pr-2 text-xs font-semibold text-brand-strong transition hover:bg-brand/15"
+              aria-label={`Remove ${person.display_name} from group`}
+            >
+              {person.display_name} <span className="text-base leading-none">×</span>
+            </button>
+          ))}
         </div>
       )}
 
       <div className="mt-3 max-h-[330px] min-h-[160px] overflow-y-auto thin-scrollbar">
-        {loading ? (
-          <div className="space-y-2 py-1" aria-label="Loading people">
-            {Array.from({ length: 4 }).map((_, index) => (
+        {term.length > 0 && term.length < 3 ? (
+          <div className="flex flex-col items-center py-10 text-center">
+            <span className="grid size-12 place-items-center rounded-2xl bg-paper text-ink/35">
+              <UserRound size={20} />
+            </span>
+            <p className="mt-3 text-sm font-semibold text-ink">Type a full username</p>
+            <p className="mt-1 max-w-[260px] text-[13px] leading-relaxed text-ink/45">
+              Use at least 3 letters of the @username to search.
+            </p>
+          </div>
+        ) : searching && filtered.length === 0 ? (
+          <div className="space-y-2 py-1" aria-label="Searching people">
+            {Array.from({ length: 3 }).map((_, index) => (
               <div key={index} className="flex items-center gap-3 rounded-2xl p-3">
                 <div className="size-10 rounded-full skeleton-shimmer" />
                 <div className="flex-1 space-y-2">
@@ -220,32 +249,31 @@ export function NewChatModal({
               </div>
             ))}
           </div>
-        ) : loadError ? (
+        ) : searchError ? (
           <div className="py-8 text-center">
-            <p className="text-sm text-ink/55">{loadError}</p>
-            <button
-              type="button"
-              onClick={() => window.location.reload()}
-              className="mt-3 text-sm font-semibold text-brand underline underline-offset-4"
-            >
-              Reload the page
-            </button>
+            <p className="text-sm text-ink/55">{searchError}</p>
           </div>
-        ) : filtered.length === 0 ? (
+        ) : term.length === 0 ? (
+          <div className="flex flex-col items-center py-10 text-center">
+            <span className="grid size-12 place-items-center rounded-2xl bg-paper text-ink/35">
+              <Search size={20} />
+            </span>
+            <p className="mt-3 text-sm font-semibold text-ink">Find someone by username</p>
+            <p className="mt-1 max-w-[270px] text-[13px] leading-relaxed text-ink/45">
+              Ask the person for their @username, then type it here to start a chat.
+            </p>
+          </div>
+        ) : filtered.length === 0 && searched ? (
           <div className="flex flex-col items-center py-10 text-center">
             <span className="grid size-12 place-items-center rounded-2xl bg-paper text-ink/35">
               <UserRound size={20} />
             </span>
-            <p className="mt-3 text-sm font-semibold text-ink">
-              {profiles.length === 0 ? "No other members yet" : "No people match your search"}
-            </p>
+            <p className="mt-3 text-sm font-semibold text-ink">No one matches that username</p>
             <p className="mt-1 max-w-[260px] text-[13px] leading-relaxed text-ink/45">
-              {profiles.length === 0
-                ? "Invite someone to create an account on Connectly, then come back here to start chatting."
-                : "Try a different name or username."}
+              Check the spelling of the @username and try again.
             </p>
           </div>
-        ) : (
+        ) : filtered.length === 0 ? null : (
           <ul className="space-y-1" aria-label="People">
             {filtered.map((person) => {
               const selected = selectedIds.includes(person.id);
@@ -257,7 +285,7 @@ export function NewChatModal({
                     disabled={busy}
                     onClick={() => {
                       if (mode === "direct") void startDirect(person);
-                      else toggleSelected(person.id);
+                      else toggleSelected(person);
                     }}
                     aria-pressed={mode === "group" ? selected : undefined}
                     className={cn(
