@@ -76,13 +76,19 @@ export async function POST(request: Request) {
 
   const payload = JSON.stringify({
     type: "test",
+    kind: "test",
+    priority: "high",
     seq: Date.now(),
     title: "Connectly notifications work",
     body: "You will get alerts for calls and new messages on this device.",
     url: "/chat",
   });
 
-  const result = await sendPushToTargets(vapid, rows, payload, { TTL: 120, urgency: "high" });
+  const result = await sendPushToTargets(vapid, rows, payload, {
+    TTL: 120,
+    urgency: "high",
+    topic: `test-${(Date.now() % 1_000_000_000).toString(36)}`,
+  });
   await pruneDeadTargets(supabase, result.deadEndpoints);
 
   if (result.failed > 0) {

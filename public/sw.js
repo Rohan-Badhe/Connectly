@@ -1,4 +1,4 @@
-const CACHE_NAME = "connectly-shell-v5";
+const CACHE_NAME = "connectly-shell-v6";
 const OFFLINE_URL = "/offline";
 const PRECACHE = [OFFLINE_URL, "/icons/icon-192.png", "/icons/icon-512.png"];
 
@@ -115,6 +115,7 @@ self.addEventListener("push", (event) => {
     // A new tag on each repeated push makes the phone alert again like a ring.
     const callId = data.callId || "x";
     const tag = data.seq ? `call-${callId}-${data.seq}` : `call-${callId}`;
+    // High priority call alert: stays on screen until the call is handled.
     options = {
       body: data.body || "Tap to open Connectly",
       icon,
@@ -123,8 +124,10 @@ self.addEventListener("push", (event) => {
       renotify: true,
       silent: false,
       requireInteraction: true,
-      vibrate: [400, 250, 400, 250, 400],
-      data: { url, kind: "call" },
+      timestamp: Date.now(),
+      vibrate: [500, 200, 500, 200, 500, 200, 800],
+      actions: [{ action: "open", title: "Open" }],
+      data: { url, kind: "call", priority: "high" },
     };
     event.waitUntil(
       (async () => {
@@ -137,13 +140,19 @@ self.addEventListener("push", (event) => {
   }
 
   if (type === "message") {
+    // Normal priority message alert: one card per chat, newest text on top.
     options = {
       body: data.body || "New message",
       icon,
       badge: icon,
       tag: `message-${data.conversationId || "x"}`,
       renotify: true,
-      data: { url, kind: "message" },
+      silent: false,
+      requireInteraction: false,
+      timestamp: Date.now(),
+      vibrate: [120, 80, 120],
+      actions: [{ action: "open", title: "Open" }],
+      data: { url, kind: "message", priority: "normal" },
     };
   } else {
     options = {
@@ -151,7 +160,8 @@ self.addEventListener("push", (event) => {
       icon,
       badge: icon,
       tag: `connectly-${data.seq || Date.now()}`,
-      data: { url, kind: type },
+      timestamp: Date.now(),
+      data: { url, kind: type, priority: data.priority || "normal" },
     };
   }
 

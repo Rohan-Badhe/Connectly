@@ -240,8 +240,8 @@ export async function showIncomingCallNotification(data: CallNotificationPayload
         tag: `call-${data.callId}`,
         renotify: true,
         requireInteraction: true,
-        vibrate: [140, 90, 140],
-        data: { url, kind: "call" },
+        vibrate: [400, 200, 400, 200, 600],
+        data: { url, kind: "call", priority: "high" },
       } as NotificationOptions;
       await registration.showNotification(title, options);
       return;

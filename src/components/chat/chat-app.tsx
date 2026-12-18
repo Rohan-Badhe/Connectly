@@ -27,6 +27,7 @@ import {
   markUnlocked,
 } from "@/lib/app-lock";
 import { syncPushSubscription } from "@/lib/push";
+import { playMessageChime } from "@/lib/ringtone";
 import { createClient } from "@/lib/supabase/client";
 import type { Conversation, MessagePreview, Profile } from "@/lib/types";
 import { useCall } from "@/lib/use-call";
@@ -39,6 +40,7 @@ type InboxMessageRow = {
   body: string | null;
   created_at: string;
   deleted_at: string | null;
+  kind?: string | null;
 };
 
 export function ChatApp() {
@@ -176,6 +178,15 @@ export function ChatApp() {
         { event: "INSERT", schema: "public", table: "messages" },
         (payload) => {
           const row = payload.new as unknown as InboxMessageRow;
+          // A soft chime for a new message in a chat that is not open right now.
+          if (
+            row.sender_id !== userId &&
+            activeIdRef.current !== row.conversation_id &&
+            row.kind !== "call" &&
+            document.visibilityState === "visible"
+          ) {
+            playMessageChime();
+          }
 
           setConversations((previous) => {
             const next = previous.map((conversation) => {

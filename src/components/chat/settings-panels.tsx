@@ -18,6 +18,13 @@ import {
   sendTestNotification,
   type CallNotificationState,
 } from "@/lib/push";
+import {
+  isSoundEnabled,
+  isVibrateEnabled,
+  ringtone,
+  setSoundEnabled,
+  setVibrateEnabled,
+} from "@/lib/ringtone";
 import { applyTheme, readStoredTheme, THEMES, type ThemeId } from "@/lib/theme";
 import { cn } from "@/lib/utils";
 
@@ -255,6 +262,21 @@ export function CallNotificationSettings() {
   const [state, setState] = useState<CallNotificationState | null>(null);
   const [busy, setBusy] = useState(false);
   const [testing, setTesting] = useState(false);
+  const [soundOn, setSoundOn] = useState(() => isSoundEnabled());
+  const [vibrateOn, setVibrateOn] = useState(() => isVibrateEnabled());
+
+  function toggleSound() {
+    const next = !soundOn;
+    setSoundOn(next);
+    setSoundEnabled(next);
+    if (!next) ringtone.stop();
+  }
+
+  function toggleVibrate() {
+    const next = !vibrateOn;
+    setVibrateOn(next);
+    setVibrateEnabled(next);
+  }
 
   useEffect(() => {
     let cancelled = false;
@@ -317,9 +339,70 @@ export function CallNotificationSettings() {
       </h3>
       <p className="mt-0.5 text-xs leading-relaxed text-ink/45">
         Get an alert for calls and new messages, even when Connectly is closed. Calls ring with
-        a soft chime inside the app. When the app is closed, your device plays its own
+        a warm chime inside the app. When the app is closed, your device plays its own
         notification sound. Turn this on for each phone or browser you use.
       </p>
+      <p className="mt-1.5 text-[11.5px] leading-relaxed text-ink/45">
+        Call alerts use high priority so they stay on screen. Message alerts use normal
+        priority and group by chat.
+      </p>
+
+      <div className="mt-3 grid gap-2 sm:grid-cols-2">
+        <button
+          type="button"
+          role="switch"
+          aria-checked={soundOn}
+          onClick={toggleSound}
+          className="flex items-center justify-between gap-3 rounded-[16px] border border-ink/[0.08] bg-card px-3.5 py-2.5 text-left transition hover:border-ink/20 focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-brand/20"
+        >
+          <span>
+            <span className="block text-[12.5px] font-semibold text-ink">Ringtone and sounds</span>
+            <span className="block text-[11px] leading-snug text-ink/45">
+              Call melody and message chime in the app
+            </span>
+          </span>
+          <span
+            className={cn(
+              "relative h-5 w-9 shrink-0 rounded-full transition",
+              soundOn ? "bg-brand" : "bg-ink/15",
+            )}
+          >
+            <span
+              className={cn(
+                "absolute top-0.5 size-4 rounded-full bg-white shadow transition-all",
+                soundOn ? "left-[18px]" : "left-0.5",
+              )}
+            />
+          </span>
+        </button>
+        <button
+          type="button"
+          role="switch"
+          aria-checked={vibrateOn}
+          onClick={toggleVibrate}
+          className="flex items-center justify-between gap-3 rounded-[16px] border border-ink/[0.08] bg-card px-3.5 py-2.5 text-left transition hover:border-ink/20 focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-brand/20"
+        >
+          <span>
+            <span className="block text-[12.5px] font-semibold text-ink">Vibration</span>
+            <span className="block text-[11px] leading-snug text-ink/45">
+              Buzz on an incoming call in the app
+            </span>
+          </span>
+          <span
+            className={cn(
+              "relative h-5 w-9 shrink-0 rounded-full transition",
+              vibrateOn ? "bg-brand" : "bg-ink/15",
+            )}
+          >
+            <span
+              className={cn(
+                "absolute top-0.5 size-4 rounded-full bg-white shadow transition-all",
+                vibrateOn ? "left-[18px]" : "left-0.5",
+              )}
+            />
+          </span>
+        </button>
+      </div>
 
       {state === null ? (
         <div className="mt-3 inline-flex h-10 items-center gap-2 rounded-xl border border-ink/10 bg-card px-4 text-xs font-medium text-ink/50">

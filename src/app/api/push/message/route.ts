@@ -153,6 +153,8 @@ export async function POST(request: Request) {
 
   const payload = JSON.stringify({
     type: "message",
+    kind: "message",
+    priority: "normal",
     conversationId: message.conversation_id,
     messageId,
     seq: Date.now(),
@@ -161,9 +163,13 @@ export async function POST(request: Request) {
     url: `/chat?conv=${message.conversation_id}`,
   });
 
+  // One topic per chat so a burst of new messages replaces an undelivered
+  // push instead of flooding the phone.
+  const messageTopic = `msg${message.conversation_id.replace(/-/g, "").slice(0, 28)}`;
   const result = await sendPushToTargets(vapid, rows, payload, {
     TTL: 86_400,
     urgency: "normal",
+    topic: messageTopic,
   });
   await pruneDeadTargets(supabase, result.deadEndpoints);
 

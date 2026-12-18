@@ -105,12 +105,15 @@ export async function POST(request: Request) {
     return NextResponse.json({ sent: 0, failed: 0, targets: 0 });
   }
 
+  // A stable topic per call (max 32 URL-safe characters).
+  const callTopic = `call${callId.replace(/-/g, "").slice(0, 28)}`;
+
   if (cancel) {
     const result = await sendPushToTargets(
       vapid,
       rows,
-      JSON.stringify({ type: "call-cancel", callId, seq: Date.now() }),
-      { TTL: 60, urgency: "high" },
+      JSON.stringify({ type: "call-cancel", callId, priority: "high", seq: Date.now() }),
+      { TTL: 60, urgency: "high", topic: callTopic },
     );
     await pruneDeadTargets(supabase, result.deadEndpoints);
     if (result.failed > 0) {
@@ -148,6 +151,8 @@ export async function POST(request: Request) {
 
   const payload = JSON.stringify({
     type: "call",
+    kind: "call",
+    priority: "high",
     callId,
     seq: Date.now(),
     title: `${callerName} is calling`,
@@ -155,7 +160,12 @@ export async function POST(request: Request) {
     url: `/chat?${params.toString()}`,
   });
 
-  const result = await sendPushToTargets(vapid, rows, payload, { TTL: 40, urgency: "high" });
+  // High priority: the push service delivers the ring alert right away.
+  const result = await sendPushToTargets(vapid, rows, payload, {
+    TTL: 40,
+    urgency: "high",
+    topic: callTopic,
+  });
   await pruneDeadTargets(supabase, result.deadEndpoints);
 
   if (result.failed > 0) {

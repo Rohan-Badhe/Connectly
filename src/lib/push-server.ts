@@ -55,7 +55,12 @@ export async function sendPushToTargets(
   vapid: VapidConfig,
   targets: PushTarget[],
   payload: string,
-  options: { TTL: number; urgency: "very-low" | "low" | "normal" | "high" },
+  options: {
+    TTL: number;
+    urgency: "very-low" | "low" | "normal" | "high";
+    /** Up to 32 URL-safe characters. A newer push with the same topic replaces an undelivered one. */
+    topic?: string;
+  },
 ): Promise<PushSendResult> {
   const result: PushSendResult = { sent: 0, failed: 0, statuses: [], deadEndpoints: [] };
 
