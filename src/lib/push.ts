@@ -299,6 +299,76 @@ export async function sendMessagePush(messageId: string): Promise<void> {
   }
 }
 
+export type CallAlertResult = {
+  sent: number;
+  failed: number;
+  targets: number;
+  message?: string;
+};
+
+async function postCallAlert(
+  body: Record<string, unknown>,
+  keepalive: boolean,
+): Promise<CallAlertResult> {
+  const empty: CallAlertResult = { sent: 0, failed: 0, targets: 0 };
+  try {
+    const supabase = createClient();
+    const { data } = await supabase.auth.getSession();
+    const token = data.session?.access_token;
+    if (!token) return empty;
+    const response = await fetch("/api/push/call", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify(body),
+      keepalive,
+    });
+    const answer = (await response.json().catch(() => ({}))) as {
+      sent?: number;
+      failed?: number;
+      targets?: number;
+      error?: string;
+      detail?: string;
+    };
+    return {
+      sent: Number(answer.sent) || 0,
+      failed: Number(answer.failed) || 0,
+      targets: Number(answer.targets) || 0,
+      message: answer.error || answer.detail || undefined,
+    };
+  } catch {
+    return empty;
+  }
+}
+
+/** Wake the other person's phone for an incoming call. */
+export async function sendCallAlert(
+  calleeId: string,
+  call: { callId: string; conversationId: string; video: boolean },
+  keepalive = true,
+): Promise<CallAlertResult> {
+  return postCallAlert(
+    {
+      calleeId,
+      callId: call.callId,
+      conversationId: call.conversationId,
+      video: call.video,
+    },
+    keepalive,
+  );
+}
+
+/** Clear the ring alert on the other person's phone when the call ends. */
+export async function sendCallCancelAlert(
+  calleeId: string,
+  callId: string,
+  conversationId: string,
+): Promise<void> {
+  await postCallAlert({ calleeId, callId, conversationId, action: "cancel" }, true);
+}
+
 /** Send a test push to this account's saved devices and explain the result. */
 export async function sendTestNotification(): Promise<{ ok: boolean; message: string }> {
   try {

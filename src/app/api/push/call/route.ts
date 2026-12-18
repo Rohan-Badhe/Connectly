@@ -1,20 +1,22 @@
 import { NextResponse } from "next/server";
 import { createClient } from "@supabase/supabase-js";
-import { sendNotification, setVapidDetails } from "web-push";
+
+import {
+  pruneDeadTargets,
+  pushFailureDetail,
+  readVapidConfig,
+  sendPushToTargets,
+  type PushTarget,
+} from "@/lib/push-server";
 
 export const runtime = "nodejs";
-
-type PushTarget = {
-  endpoint: string;
-  p256dh: string;
-  auth_key: string;
-};
 
 type CallPushBody = {
   calleeId?: unknown;
   callId?: unknown;
   conversationId?: unknown;
   video?: unknown;
+  action?: unknown;
 };
 
 function isUuid(value: unknown): value is string {
@@ -24,20 +26,25 @@ function isUuid(value: unknown): value is string {
   );
 }
 
+const NO_KEYS =
+  "Push is not set up on this server. Add the VAPID keys on Vercel and redeploy.";
+
 /**
  * Send a Web Push call alert to a callee's devices.
  * The caller sends their Supabase access token. The database RPC checks that
  * the caller and callee share a direct chat before it returns any targets.
+ * action "cancel" sends a silent push so a closed phone clears the ring alert.
  */
 export async function POST(request: Request) {
   const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL?.trim();
   const supabaseKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY?.trim();
-  const publicKey = process.env.NEXT_PUBLIC_VAPID_PUBLIC_KEY?.trim();
-  const privateKey = process.env.VAPID_PRIVATE_KEY?.trim();
-  const subject = process.env.VAPID_SUBJECT?.trim() || "mailto:connectly@example.com";
+  const vapid = readVapidConfig();
 
-  if (!supabaseUrl || !supabaseKey || !publicKey || !privateKey) {
-    return NextResponse.json({ sent: 0, skipped: "not-configured" });
+  if (!supabaseUrl || !supabaseKey || !vapid) {
+    return NextResponse.json(
+      { sent: 0, failed: 0, targets: 0, error: NO_KEYS },
+      { status: 503 },
+    );
   }
 
   const authHeader = request.headers.get("authorization") ?? "";
@@ -55,6 +62,7 @@ export async function POST(request: Request) {
 
   const { calleeId, callId, conversationId } = body;
   const video = Boolean(body.video);
+  const cancel = body.action === "cancel";
   if (!isUuid(calleeId) || !isUuid(callId) || !isUuid(conversationId)) {
     return NextResponse.json({ error: "Bad request" }, { status: 400 });
   }
@@ -72,15 +80,6 @@ export async function POST(request: Request) {
     return NextResponse.json({ error: "Not authenticated" }, { status: 401 });
   }
 
-  const { data: profile, error: profileError } = await supabase
-    .from("profiles")
-    .select("display_name, avatar_url")
-    .eq("id", user.id)
-    .maybeSingle();
-  if (profileError || !profile) {
-    return NextResponse.json({ sent: 0 });
-  }
-
   const { data: targets, error: targetError } = await supabase.rpc("get_call_push_targets", {
     p_callee_id: calleeId,
   });
@@ -89,14 +88,52 @@ export async function POST(request: Request) {
       targetError.code === "PGRST202" ||
       targetError.message.toLowerCase().includes("get_call_push_targets");
     return NextResponse.json(
-      { sent: 0, error: missing ? "Run the call push SQL migration." : "Lookup failed." },
+      {
+        sent: 0,
+        failed: 0,
+        targets: 0,
+        error: missing
+          ? "Run the Supabase SQL migration that adds call push."
+          : "Could not read the other person's devices.",
+      },
       { status: missing ? 503 : 500 },
     );
   }
 
   const rows = (targets ?? []) as PushTarget[];
   if (rows.length === 0) {
-    return NextResponse.json({ sent: 0 });
+    return NextResponse.json({ sent: 0, failed: 0, targets: 0 });
+  }
+
+  if (cancel) {
+    const result = await sendPushToTargets(
+      vapid,
+      rows,
+      JSON.stringify({ type: "call-cancel", callId, seq: Date.now() }),
+      { TTL: 60, urgency: "high" },
+    );
+    await pruneDeadTargets(supabase, result.deadEndpoints);
+    if (result.failed > 0) {
+      console.error("Call cancel push failed:", result.statuses.join(","), result.error ?? "");
+    }
+    return NextResponse.json({
+      sent: result.sent,
+      failed: result.failed,
+      targets: rows.length,
+      detail: result.error,
+    });
+  }
+
+  const { data: profile, error: profileError } = await supabase
+    .from("profiles")
+    .select("display_name, avatar_url")
+    .eq("id", user.id)
+    .maybeSingle();
+  if (profileError || !profile) {
+    return NextResponse.json(
+      { sent: 0, failed: 0, targets: rows.length, error: "Could not read your profile." },
+      { status: 500 },
+    );
   }
 
   const callerName = profile.display_name || "Someone";
@@ -118,33 +155,18 @@ export async function POST(request: Request) {
     url: `/chat?${params.toString()}`,
   });
 
-  setVapidDetails(subject, publicKey, privateKey);
+  const result = await sendPushToTargets(vapid, rows, payload, { TTL: 40, urgency: "high" });
+  await pruneDeadTargets(supabase, result.deadEndpoints);
 
-  let sent = 0;
-  let failed = 0;
-  await Promise.all(
-    rows.map(async (row) => {
-      try {
-        await sendNotification(
-          {
-            endpoint: row.endpoint,
-            keys: { p256dh: row.p256dh, auth: row.auth_key },
-          },
-          payload,
-          { TTL: 40, urgency: "high" },
-        );
-        sent += 1;
-      } catch (caught) {
-        // Expired or blocked subscriptions are skipped. Realtime still rings open tabs.
-        failed += 1;
-        const status =
-          typeof caught === "object" && caught !== null && "statusCode" in caught
-            ? Number((caught as { statusCode: unknown }).statusCode) || 0
-            : 0;
-        console.error("Call push failed:", status, (caught as Error)?.message);
-      }
-    }),
-  );
+  if (result.failed > 0) {
+    console.error("Call push failed:", result.statuses.join(","), result.error ?? "");
+  }
 
-  return NextResponse.json({ sent, failed });
+  return NextResponse.json({
+    sent: result.sent,
+    failed: result.failed,
+    targets: rows.length,
+    error: result.error,
+    detail: pushFailureDetail(result),
+  });
 }

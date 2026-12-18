@@ -1,27 +1,21 @@
 import { NextResponse } from "next/server";
 import { createClient } from "@supabase/supabase-js";
-import { sendNotification, setVapidDetails } from "web-push";
+
+import {
+  pruneDeadTargets,
+  pushFailureDetail,
+  readVapidConfig,
+  sendPushToTargets,
+  type PushTarget,
+} from "@/lib/push-server";
 
 export const runtime = "nodejs";
-
-type PushTarget = {
-  endpoint: string;
-  p256dh: string;
-  auth_key: string;
-};
 
 function isUuid(value: unknown): value is string {
   return (
     typeof value === "string" &&
     /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(value)
   );
-}
-
-function pushStatus(error: unknown): number {
-  if (typeof error === "object" && error !== null && "statusCode" in error) {
-    return Number((error as { statusCode: unknown }).statusCode) || 0;
-  }
-  return 0;
 }
 
 /**
@@ -31,12 +25,18 @@ function pushStatus(error: unknown): number {
 export async function POST(request: Request) {
   const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL?.trim();
   const supabaseKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY?.trim();
-  const publicKey = process.env.NEXT_PUBLIC_VAPID_PUBLIC_KEY?.trim();
-  const privateKey = process.env.VAPID_PRIVATE_KEY?.trim();
-  const subject = process.env.VAPID_SUBJECT?.trim() || "mailto:connectly@example.com";
+  const vapid = readVapidConfig();
 
-  if (!supabaseUrl || !supabaseKey || !publicKey || !privateKey) {
-    return NextResponse.json({ sent: 0, skipped: "not-configured" });
+  if (!supabaseUrl || !supabaseKey || !vapid) {
+    return NextResponse.json(
+      {
+        sent: 0,
+        failed: 0,
+        targets: 0,
+        error: "Push is not set up on this server. Add the VAPID keys on Vercel and redeploy.",
+      },
+      { status: 503 },
+    );
   }
 
   const authHeader = request.headers.get("authorization") ?? "";
@@ -74,11 +74,26 @@ export async function POST(request: Request) {
     .select("id, conversation_id, sender_id, body, kind, deleted_at")
     .eq("id", messageId)
     .maybeSingle();
-  if (messageError || !message) {
-    return NextResponse.json({ sent: 0 });
+  if (messageError) {
+    const missingColumn =
+      messageError.code === "42703" || messageError.message.toLowerCase().includes("kind");
+    return NextResponse.json(
+      {
+        sent: 0,
+        failed: 0,
+        targets: 0,
+        error: missingColumn
+          ? "Run the latest Supabase SQL migration to turn on message notifications."
+          : "Could not read the new message.",
+      },
+      { status: 503 },
+    );
+  }
+  if (!message) {
+    return NextResponse.json({ sent: 0, failed: 0, targets: 0 });
   }
   if (message.sender_id !== user.id || message.kind !== "text" || message.deleted_at) {
-    return NextResponse.json({ sent: 0 });
+    return NextResponse.json({ sent: 0, failed: 0, targets: 0 });
   }
 
   const { data: profile } = await supabase
@@ -106,14 +121,21 @@ export async function POST(request: Request) {
       targetError.code === "PGRST202" ||
       targetError.message.toLowerCase().includes("get_push_targets");
     return NextResponse.json(
-      { sent: 0, error: missing ? "Run the 20261218000000 SQL migration." : "Lookup failed." },
+      {
+        sent: 0,
+        failed: 0,
+        targets: 0,
+        error: missing
+          ? "Run the 20261218000000 SQL migration."
+          : "Could not read the other members' devices.",
+      },
       { status: missing ? 503 : 500 },
     );
   }
 
   const rows = (targets ?? []) as PushTarget[];
   if (rows.length === 0) {
-    return NextResponse.json({ sent: 0 });
+    return NextResponse.json({ sent: 0, failed: 0, targets: 0 });
   }
 
   const senderName = profile?.display_name || "Someone";
@@ -139,28 +161,21 @@ export async function POST(request: Request) {
     url: `/chat?conv=${message.conversation_id}`,
   });
 
-  setVapidDetails(subject, publicKey, privateKey);
+  const result = await sendPushToTargets(vapid, rows, payload, {
+    TTL: 86_400,
+    urgency: "normal",
+  });
+  await pruneDeadTargets(supabase, result.deadEndpoints);
 
-  let sent = 0;
-  let failed = 0;
-  await Promise.all(
-    rows.map(async (row) => {
-      try {
-        await sendNotification(
-          {
-            endpoint: row.endpoint,
-            keys: { p256dh: row.p256dh, auth: row.auth_key },
-          },
-          payload,
-          { TTL: 86_400, urgency: "normal" },
-        );
-        sent += 1;
-      } catch (caught) {
-        failed += 1;
-        console.error("Message push failed:", pushStatus(caught), (caught as Error)?.message);
-      }
-    }),
-  );
+  if (result.failed > 0) {
+    console.error("Message push failed:", result.statuses.join(","), result.error ?? "");
+  }
 
-  return NextResponse.json({ sent, failed });
+  return NextResponse.json({
+    sent: result.sent,
+    failed: result.failed,
+    targets: rows.length,
+    error: result.error,
+    detail: pushFailureDetail(result),
+  });
 }

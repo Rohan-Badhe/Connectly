@@ -5,7 +5,12 @@ import type { RealtimeChannel } from "@supabase/supabase-js";
 import { toast } from "sonner";
 
 import { logCall } from "@/lib/data";
-import { closeCallNotification, showIncomingCallNotification } from "@/lib/push";
+import {
+  closeCallNotification,
+  sendCallAlert,
+  sendCallCancelAlert,
+  showIncomingCallNotification,
+} from "@/lib/push";
 import { ringtone, unlockRingtone } from "@/lib/ringtone";
 import { createClient } from "@/lib/supabase/client";
 import type { Profile } from "@/lib/types";
@@ -94,29 +99,12 @@ function parseCallUrl(raw: string): InvitePayload | null {
 }
 
 /** Ask the push API to alert the other person's closed app or background device. */
-async function sendCallPush(calleeId: string, invite: InvitePayload): Promise<void> {
-  try {
-    const supabase = createClient();
-    const { data } = await supabase.auth.getSession();
-    const token = data.session?.access_token;
-    if (!token) return;
-    await fetch("/api/push/call", {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        Authorization: `Bearer ${token}`,
-      },
-      body: JSON.stringify({
-        calleeId,
-        callId: invite.callId,
-        conversationId: invite.conversationId,
-        video: invite.video,
-      }),
-      keepalive: true,
-    });
-  } catch {
-    // Realtime still rings tabs that are open.
-  }
+async function sendCallPush(calleeId: string, invite: InvitePayload) {
+  return sendCallAlert(calleeId, {
+    callId: invite.callId,
+    conversationId: invite.conversationId,
+    video: invite.video,
+  });
 }
 
 function subscribeChannel(channel: RealtimeChannel): Promise<boolean> {
@@ -305,6 +293,10 @@ export function useCall(currentUser: Profile | null, enabled = true) {
       const durationSeconds = log.answered
         ? Math.max(0, Math.round((Date.now() - (log.acceptedAt ?? Date.now())) / 1000))
         : 0;
+      // If the other side never answered, clear the ring alert on their phone.
+      if (!log.answered) {
+        void sendCallCancelAlert(ending.peer.id, log.callId, log.conversationId);
+      }
       void logCall({
         conversationId: log.conversationId,
         outcome,
@@ -843,7 +835,27 @@ export function useCall(currentUser: Profile | null, enabled = true) {
       fromAvatarUrl: me.avatar_url ?? null,
       video,
     };
-    void sendCallPush(peer.id, inviteForPush);
+    void sendCallPush(peer.id, inviteForPush).then((result) => {
+      if (result.sent > 0) return;
+      const current = callRef.current;
+      if (
+        !current ||
+        current.callId !== callId ||
+        current.direction !== "outgoing" ||
+        current.status !== "outgoing" ||
+        current.ringing
+      ) {
+        return;
+      }
+      // Tell the caller when the closed-app alert could not be sent.
+      if (result.message) {
+        toast.error(result.message);
+      } else if (result.targets === 0) {
+        toast.info(
+          `${firstName(peer.name)} has no call alerts turned on. If their app is closed, they may miss this call.`,
+        );
+      }
+    });
 
     // If the receiver's app is closed, keep alerting the phone until it answers
     // the invite or the ring timeout ends.

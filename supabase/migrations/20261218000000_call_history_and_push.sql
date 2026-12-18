@@ -220,12 +220,54 @@ as $$
   where s.user_id = auth.uid();
 $$;
 
+-- Remove one dead device subscription (the push service said it is gone).
+-- Only the owner or someone who shares a conversation with the owner can prune it.
+create or replace function public.prune_push_subscription(p_endpoint text)
+returns void
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  v_uid uuid := auth.uid();
+  v_owner uuid;
+  v_endpoint text := btrim(coalesce(p_endpoint, ''));
+begin
+  if v_uid is null then
+    raise exception 'Not authenticated' using errcode = '28000';
+  end if;
+
+  select s.user_id into v_owner
+  from public.push_subscriptions s
+  where s.endpoint = v_endpoint;
+
+  if v_owner is null then
+    return;
+  end if;
+
+  if v_owner <> v_uid and not exists (
+    select 1
+    from public.conversation_members mine
+    join public.conversation_members theirs
+      on theirs.conversation_id = mine.conversation_id
+    where mine.user_id = v_uid
+      and theirs.user_id = v_owner
+  ) then
+    return;
+  end if;
+
+  delete from public.push_subscriptions where endpoint = v_endpoint;
+end;
+$$;
+
 revoke all on function public.log_call(uuid, text, boolean, integer) from public;
 revoke all on function public.get_push_targets(uuid) from public;
 revoke all on function public.get_my_push_targets() from public;
+revoke all on function public.prune_push_subscription(text) from public;
 
 grant execute on function public.log_call(uuid, text, boolean, integer) to authenticated;
 grant execute on function public.get_push_targets(uuid) to authenticated;
 grant execute on function public.get_my_push_targets() to authenticated;
+grant execute on function public.prune_push_subscription(text) to authenticated;
 
 notify pgrst, 'reload schema';

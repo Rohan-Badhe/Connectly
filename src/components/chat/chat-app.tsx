@@ -312,6 +312,7 @@ export function ChatApp() {
       if (document.visibilityState === "visible") {
         void touchLastSeen(userId!);
         void refreshConversations();
+        void syncPushSubscription();
       }
     }
 
@@ -350,7 +351,12 @@ export function ChatApp() {
 
     function handleServiceWorkerMessage(event: MessageEvent) {
       const data = event.data as { type?: string; url?: string } | null;
-      if (!data || data.type !== "connectly:open-chat" || typeof data.url !== "string") {
+      if (!data || typeof data.type !== "string") return;
+      if (data.type === "connectly:resubscribe") {
+        void syncPushSubscription();
+        return;
+      }
+      if (data.type !== "connectly:open-chat" || typeof data.url !== "string") {
         return;
       }
       try {

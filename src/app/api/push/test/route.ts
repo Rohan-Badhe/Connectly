@@ -1,21 +1,15 @@
 import { NextResponse } from "next/server";
 import { createClient } from "@supabase/supabase-js";
-import { sendNotification, setVapidDetails } from "web-push";
+
+import {
+  pruneDeadTargets,
+  pushFailureDetail,
+  readVapidConfig,
+  sendPushToTargets,
+  type PushTarget,
+} from "@/lib/push-server";
 
 export const runtime = "nodejs";
-
-type PushTarget = {
-  endpoint: string;
-  p256dh: string;
-  auth_key: string;
-};
-
-function pushStatus(error: unknown): number {
-  if (typeof error === "object" && error !== null && "statusCode" in error) {
-    return Number((error as { statusCode: unknown }).statusCode) || 0;
-  }
-  return 0;
-}
 
 /**
  * Send a test Web Push to the signed-in user's own saved devices.
@@ -24,13 +18,16 @@ function pushStatus(error: unknown): number {
 export async function POST(request: Request) {
   const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL?.trim();
   const supabaseKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY?.trim();
-  const publicKey = process.env.NEXT_PUBLIC_VAPID_PUBLIC_KEY?.trim();
-  const privateKey = process.env.VAPID_PRIVATE_KEY?.trim();
-  const subject = process.env.VAPID_SUBJECT?.trim() || "mailto:connectly@example.com";
+  const vapid = readVapidConfig();
 
-  if (!supabaseUrl || !supabaseKey || !publicKey || !privateKey) {
+  if (!supabaseUrl || !supabaseKey || !vapid) {
     return NextResponse.json(
-      { sent: 0, failed: 0, targets: 0, detail: "The server is missing push keys. Add the VAPID keys on Vercel and redeploy." },
+      {
+        sent: 0,
+        failed: 0,
+        targets: 0,
+        detail: "The server is missing push keys. Add the VAPID keys on Vercel and redeploy.",
+      },
       { status: 503 },
     );
   }
@@ -85,40 +82,18 @@ export async function POST(request: Request) {
     url: "/chat",
   });
 
-  setVapidDetails(subject, publicKey, privateKey);
+  const result = await sendPushToTargets(vapid, rows, payload, { TTL: 120, urgency: "high" });
+  await pruneDeadTargets(supabase, result.deadEndpoints);
 
-  let sent = 0;
-  const statuses: number[] = [];
-  await Promise.all(
-    rows.map(async (row) => {
-      try {
-        await sendNotification(
-          {
-            endpoint: row.endpoint,
-            keys: { p256dh: row.p256dh, auth: row.auth_key },
-          },
-          payload,
-          { TTL: 120, urgency: "high" },
-        );
-        sent += 1;
-      } catch (caught) {
-        const status = pushStatus(caught);
-        statuses.push(status);
-        console.error("Test push failed:", status, (caught as Error)?.message);
-      }
-    }),
-  );
-
-  let detail: string | undefined;
-  if (sent === 0) {
-    if (statuses.includes(403) || statuses.includes(401)) {
-      detail = "The push service rejected the keys. Check that the VAPID public and private keys on Vercel are one matching pair.";
-    } else if (statuses.includes(404) || statuses.includes(410)) {
-      detail = "This device subscription has expired. Turn notifications off and on again.";
-    } else if (statuses.length > 0) {
-      detail = `Push failed with status ${statuses.join(", ")}.`;
-    }
+  if (result.failed > 0) {
+    console.error("Test push failed:", result.statuses.join(","), result.error ?? "");
   }
 
-  return NextResponse.json({ targets: rows.length, sent, failed: statuses.length, detail });
+  const detail = result.sent > 0 ? result.error : pushFailureDetail(result);
+  return NextResponse.json({
+    targets: rows.length,
+    sent: result.sent,
+    failed: result.failed,
+    detail,
+  });
 }

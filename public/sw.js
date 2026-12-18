@@ -1,4 +1,4 @@
-const CACHE_NAME = "connectly-shell-v4";
+const CACHE_NAME = "connectly-shell-v5";
 const OFFLINE_URL = "/offline";
 const PRECACHE = [OFFLINE_URL, "/icons/icon-192.png", "/icons/icon-512.png"];
 
@@ -15,7 +15,7 @@ self.addEventListener("install", (event) => {
       .open(CACHE_NAME)
       .then((cache) => cache.addAll(PRECACHE))
       .then(() => self.skipWaiting())
-      .catch(() => undefined),
+      .catch(() => self.skipWaiting()),
   );
 });
 
@@ -72,7 +72,22 @@ self.addEventListener("fetch", (event) => {
   }
 });
 
-// Web Push: incoming calls, new messages, and the test alert.
+// Remove old ring alerts for one call before showing the next ring push.
+async function clearCallNotifications(callId) {
+  try {
+    const all = await self.registration.getNotifications();
+    all
+      .filter((notification) => {
+        const tag = notification.tag || "";
+        return callId ? tag.startsWith(`call-${callId}`) : tag.startsWith("call-");
+      })
+      .forEach((notification) => notification.close());
+  } catch {
+    // Some browsers do not support getNotifications in the service worker.
+  }
+}
+
+// Web Push: incoming calls, call cancel, new messages, and the test alert.
 self.addEventListener("push", (event) => {
   let data = {};
   try {
@@ -83,6 +98,13 @@ self.addEventListener("push", (event) => {
   if (!data || typeof data !== "object") data = {};
 
   const type = data.type || "alert";
+
+  // The caller ended or canceled the call. Clear the ring alert, show nothing.
+  if (type === "call-cancel") {
+    event.waitUntil(clearCallNotifications(data.callId || ""));
+    return;
+  }
+
   const url = data.url || "/chat";
   const icon = "/icons/icon-192.png";
   let title = data.title || "Connectly";
@@ -91,9 +113,8 @@ self.addEventListener("push", (event) => {
   if (type === "call") {
     if (!title || title === "Connectly") title = "Incoming call on Connectly";
     // A new tag on each repeated push makes the phone alert again like a ring.
-    const tag = data.seq
-      ? `call-${data.callId || "x"}-${data.seq}`
-      : `call-${data.callId || Date.now()}`;
+    const callId = data.callId || "x";
+    const tag = data.seq ? `call-${callId}-${data.seq}` : `call-${callId}`;
     options = {
       body: data.body || "Tap to open Connectly",
       icon,
@@ -105,13 +126,23 @@ self.addEventListener("push", (event) => {
       vibrate: [400, 250, 400, 250, 400],
       data: { url, kind: "call" },
     };
-  } else if (type === "message") {
+    event.waitUntil(
+      (async () => {
+        // Keep one alert per call in the tray, but alert again for each push.
+        await clearCallNotifications(callId);
+        await self.registration.showNotification(title, options);
+      })().catch(() => undefined),
+    );
+    return;
+  }
+
+  if (type === "message") {
     options = {
       body: data.body || "New message",
       icon,
       badge: icon,
       tag: `message-${data.conversationId || "x"}`,
-      renotify: false,
+      renotify: true,
       data: { url, kind: "message" },
     };
   } else {
@@ -124,7 +155,39 @@ self.addEventListener("push", (event) => {
     };
   }
 
-  event.waitUntil(self.registration.showNotification(title, options));
+  event.waitUntil(
+    self.registration.showNotification(title, options).catch(() => undefined),
+  );
+});
+
+// The browser replaced the subscription. Subscribe again and ask the app to save it.
+self.addEventListener("pushsubscriptionchange", (event) => {
+  event.waitUntil(
+    (async () => {
+      try {
+        const options = event.oldSubscription && event.oldSubscription.options;
+        const serverKey = options && options.applicationServerKey;
+        if (!serverKey) return;
+        await self.registration.pushManager.subscribe({
+          userVisibleOnly: true,
+          applicationServerKey: serverKey,
+        });
+        const clientList = await self.clients.matchAll({
+          type: "window",
+          includeUncontrolled: true,
+        });
+        clientList.forEach((client) => {
+          try {
+            client.postMessage({ type: "connectly:resubscribe" });
+          } catch {
+            // The app saves the new subscription the next time it opens.
+          }
+        });
+      } catch {
+        // The app subscribes again the next time it opens.
+      }
+    })(),
+  );
 });
 
 self.addEventListener("notificationclick", (event) => {
